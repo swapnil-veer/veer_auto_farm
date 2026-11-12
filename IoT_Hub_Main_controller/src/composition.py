@@ -6,7 +6,11 @@ from logging_config import logger
 load_dotenv()
 
 # Infrastructure
-from infrastructure.gpio_seed import setup_gpio_runtime
+from infrastructure.gpio_seed import (
+    GPIO_PINS,
+    setup_gpio_runtime,
+    setup_gpio_safe_defaults,
+)
 from infrastructure.command_repository import CommandRepository
 from infrastructure.pump_repository import PumpRepository
 from infrastructure.sms_repository import SMSRepository
@@ -47,7 +51,10 @@ from services.current_monitoring_service import CurrentMonitoringService
 from services.saftey_policy_manager import SafetyPolicyManager
 from services.system_state import SystemState
 from services.module_configuration_service import ModuleConfigurationService
-from config.config_loader import load_config
+from config.config_loader import (
+    ConfigurationUnavailableError,
+    load_config,
+)
 
 # Null services
 from services.null_services.null_current_monitoring_service import NullCurrentMonitoringService
@@ -90,13 +97,16 @@ def compose_application(app):
     """
 
     logger.info("Composing application services...")
+    system_state = SystemState()
+    system_state.set_device_status("STARTING")
+    app.extensions["system_state"] = system_state
 
     # Initiate the hardware provider
     provider = HardwareProvider(os.getenv("APP_MODE", "prod"))
 
     gpio = provider.get_gpio()
-    
-    setup_gpio_runtime(app, gpio)
+    setup_gpio_safe_defaults(gpio)
+
     # -------------------------
     # Repositories (DB)
     # -------------------------
@@ -110,7 +120,37 @@ def compose_application(app):
     saftey_lock_repo = SafetyLockRepository(app)
 
     module_configuration_service = ModuleConfigurationService(module_configuration_repo)
-    config = load_config(module_configuration_service)
+    try:
+        config = load_config(module_configuration_service)
+    except ConfigurationUnavailableError:
+        logger.critical(
+            "No valid configuration source; remaining in CONFIG_ERROR_SAFE"
+        )
+        system_state.set_configuration_status("INVALID")
+        system_state.set_device_status("CONFIG_ERROR_SAFE")
+        return ApplicationContext(
+            app=app,
+            module_configuration_service=module_configuration_service,
+            scheduler=None,
+            sim_service=None,
+            phase_monitor=None,
+            system_state=system_state,
+            pump_service=None,
+            phase_gpio=None,
+            sim_modem=None,
+            lcd_driver=None,
+            current_sensor=None,
+            sms_repo=sms_repo,
+        )
+
+    system_state.set_configuration_status(
+        "VALID", source=config.configuration_source
+    )
+    system_state.set_current_monitor_status(
+        "IDLE" if config.current_monitor_enabled else "DISABLED"
+    )
+
+    setup_gpio_runtime(app, gpio, safe_initialized=True)
 
     # Use the startup configuration snapshot for hardware and services.
     lcd_enabled = config.lcd_enabled
@@ -121,8 +161,15 @@ def compose_application(app):
     # -------------------------
     
 
-    pump_id = pump_repo.get_default_pump_id()
-    pump_pin = pump_repo.get_pump_gpio_pin(pump_id)
+    try:
+        pump_id = pump_repo.get_default_pump_id()
+        pump_pin = pump_repo.get_pump_gpio_pin(pump_id)
+    except Exception:
+        logger.exception(
+            "Pump GPIO configuration unavailable; using board default relay"
+        )
+        pump_id = None
+        pump_pin = GPIO_PINS["relay_pi_onoff"]["gpio_pin"]
 
     pump_gpio = provider.get_pump_gpio(gpio, pump_pin)
     phase_gpio = provider.get_phase_gpio()
@@ -147,15 +194,17 @@ def compose_application(app):
     # Core services
     # -------------------------
     event_logger = EventLoggingHandler()
-    system_state = SystemState()
 
     saftey_policy = SafetyPolicyManager(
         safety_lock_repo=saftey_lock_repo,
         event_emitter=event_emitter,
         config=config,
+        system_state=system_state,
     )
 
-    pump_service = PumpService(pump_gpio, pump_repo, pump_id)
+    pump_service = PumpService(
+        pump_gpio, pump_repo, pump_id, system_state=system_state
+    )
     # pump_context = PumpContextManager(pump_service)
 
 
@@ -163,6 +212,7 @@ def compose_application(app):
         gpio_reader=phase_gpio,
         repository=phase_repo,
         saftey_policy_manager = saftey_policy,
+        system_state=system_state,
         event_emitter = event_emitter,
         poll_interval=1,
     )
@@ -176,6 +226,7 @@ def compose_application(app):
         user_repo=user_repo,
         sms_repo=sms_repo,
         event_emitter=event_emitter,
+        system_state=system_state,
         poll_interval=60,
     )
 
@@ -193,6 +244,7 @@ def compose_application(app):
             saftey_policy_manager = saftey_policy,
             event_emitter = event_emitter,
             config=config,
+            system_state=system_state,
         )
     else:
         current_monitor = NullCurrentMonitoringService()
@@ -238,15 +290,6 @@ def compose_application(app):
     event_emitter.register(lcd_service.handle_event)
 
     # -------------------------
-    # Start background workers
-    # -------------------------
-    lcd_service.start()
-    power_service.start()
-    sim_service.start()
-    scheduler.start()
-
-
-    # -------------------------
     # Main controller
     # -------------------------
     main_controller = MainController(
@@ -261,6 +304,15 @@ def compose_application(app):
     # event_emitter.register(system_state.handle_event)
     event_emitter.register(main_controller.handle_event)
 
+    system_state.set_device_status("READY")
+
+    # -------------------------
+    # Start background workers after shared state and event handlers are ready
+    # -------------------------
+    lcd_service.start()
+    power_service.start()
+    sim_service.start()
+    scheduler.start()
 
 
     # sms polling thread

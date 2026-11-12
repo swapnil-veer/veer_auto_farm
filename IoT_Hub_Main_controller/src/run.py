@@ -1,4 +1,5 @@
 from app import create_app, db
+from logging_config import logger
 
 from web.routes_registry import register_routes
 
@@ -15,7 +16,12 @@ app = create_app()
 
 register_routes(app)
 
-bootstrap_database(app)
+try:
+    bootstrap_database(app)
+except Exception:
+    logger.exception(
+        "Database bootstrap failed; application will try cached configuration"
+    )
 
 ctx = start_application(app)
 

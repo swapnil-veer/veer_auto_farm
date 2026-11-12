@@ -2,20 +2,23 @@
 from logging_config import logger
 
 class PumpService:
-    def __init__(self, gpio, repository, pump_id):
+    def __init__(self, gpio, repository, pump_id, system_state):
         self.gpio = gpio
         self.repo = repository
         self.current_run_id = None
         self.pump_id = pump_id
+        self.system_state = system_state
         self.logger = logger
 
     def start(self, command_id: int) -> int | None:
         if self.gpio.is_on():
             self.logger.warning("Pump already running")
+            self.system_state.set_pump_state(True)
             return self.current_run_id
 
         try:
             self.gpio.on()
+            self.system_state.set_pump_state(True)
         except Exception:
             self.current_run_id = None
             raise
@@ -35,6 +38,7 @@ class PumpService:
         # Always de-energize hardware before attempting history persistence.
         if self.gpio.is_on():
             self.gpio.off()
+        self.system_state.set_pump_state(False)
         self.current_run_id = None
 
         if rid:
@@ -44,4 +48,6 @@ class PumpService:
                 self.logger.exception("Could not persist pump run stop")
 
     def is_running(self) -> bool:
-        return self.gpio.is_on()
+        running = self.gpio.is_on()
+        self.system_state.set_pump_state(running)
+        return running

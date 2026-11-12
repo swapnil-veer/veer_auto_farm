@@ -5,20 +5,26 @@ from datetime import datetime
 from logging_config import logger
 
 class PhaseMonitor:
-    def __init__(self, gpio_reader, repository,event_emitter,saftey_policy_manager, poll_interval=1):
+    def __init__(
+        self,
+        gpio_reader,
+        repository,
+        event_emitter,
+        saftey_policy_manager,
+        system_state,
+        poll_interval=1,
+    ):
         self.gpio = gpio_reader
         self.repo = repository
         self.saftey_policy_manager = saftey_policy_manager
+        self.system_state = system_state
         self.event_emitter = event_emitter
         self.poll_interval = poll_interval
         self.logger = logger
 
-        self.get_initial_state()
-
-        self._lock = threading.Lock()
-
         self._running = False
         self._thread = None
+        self.get_initial_state()
 
     # ---------- Public API (for MainController / PowerStatusService) ----------
 
@@ -33,20 +39,18 @@ class PhaseMonitor:
         self.logger.info("PhaseMonitor started")
 
     def is_power_available(self) -> bool:
-        with self._lock:
-            return self._state["green_led"]
+        return self.system_state.snapshot()["power_available"] is True
 
     def get_status(self) -> str:
-        with self._lock:
-            if self._state["green_led"]:
-                return "power_ok"
-            if self._state["yellow_led"]:
-                return "power_wait"
-            return "power_fault"
+        phase = self.system_state.snapshot()["phase_state"]
+        if phase["green"]:
+            return "power_ok"
+        if phase["yellow"]:
+            return "power_wait"
+        return "power_fault"
 
     def get_current_state(self) -> dict:
-        with self._lock:
-            return self._state.copy()
+        return self.system_state.snapshot()["phase_state"]
 
     # ---------- Internal loop ----------
 
@@ -62,24 +66,18 @@ class PhaseMonitor:
     def _handle_sample(self, raw: dict):
         green, yellow, red = raw["green"], raw["yellow"], raw["red"]
 
-        with self._lock:
-            changed = (
-            green != self._state["green_led"] or
-            yellow != self._state["yellow_led"] or
-            red != self._state["red_led"]
-            )
+        previous = self.system_state.snapshot()["phase_state"]
+        changed = (
+            green != previous["green"]
+            or yellow != previous["yellow"]
+            or red != previous["red"]
+        )
 
         if not changed:
             return
 
         now = datetime.utcnow()
-        with self._lock:
-            self._state.update({
-            "green_led": green,
-            "yellow_led": yellow,
-            "red_led": red,
-            "timestamp": now,
-            })
+        self.system_state.update_phase_state(green, yellow, red, now)
 
         if green:
             self.saftey_policy_manager.handle_power_restored()
@@ -98,13 +96,12 @@ class PhaseMonitor:
 
     def get_initial_state(self):
         inital = self.gpio.read()
-
-        self._state = {
-        "green_led": inital["green"],
-        "yellow_led": inital["yellow"],
-        "red_led": inital["red"],
-        "timestamp": datetime.utcnow(),
-        }
+        self.system_state.update_phase_state(
+            inital["green"],
+            inital["yellow"],
+            inital["red"],
+            datetime.utcnow(),
+        )
 
         if inital["green"]:
             self.saftey_policy_manager.handle_power_restored()

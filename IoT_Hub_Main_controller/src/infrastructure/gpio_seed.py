@@ -71,21 +71,53 @@ def seed_pumps_from_gpio(app):
         db.session.commit()
         logger.info(f"Auto-created {created} pump(s)")
 
-def setup_gpio_runtime(app, gpio):
+def setup_gpio_safe_defaults(gpio):
+    """Initialize the known pump relay output to OFF before DB access."""
     gpio.setmode(gpio.BCM)
+    pump_pin = GPIO_PINS["relay_pi_onoff"]["gpio_pin"]
+    gpio.setup(pump_pin, gpio.OUT, initial=gpio.LOW)
 
-    with app.app_context():
-        configs = GpioConfig.query.filter_by(enabled=True).all()
+
+def _setup_static_gpio_defaults(gpio, safe_relay_pin):
+    for data in GPIO_PINS.values():
+        pin = data["gpio_pin"]
+        gpio_type = data["gpio_type"]
+        if gpio_type == "output":
+            if pin != safe_relay_pin:
+                gpio.setup(pin, gpio.OUT, initial=gpio.LOW)
+        elif gpio_type == "input":
+            gpio.setup(pin, gpio.IN)
+
+
+def setup_gpio_runtime(app, gpio, safe_initialized=False):
+    if not safe_initialized:
+        setup_gpio_safe_defaults(gpio)
+
+    safe_relay_pin = GPIO_PINS["relay_pi_onoff"]["gpio_pin"]
+    try:
+        with app.app_context():
+            configs = GpioConfig.query.filter_by(enabled=True).all()
+    except Exception:
+        try:
+            with app.app_context():
+                db.session.rollback()
+        except Exception:
+            logger.exception("Could not roll back failed GPIO config read")
+        logger.exception("GPIO configuration unavailable; using board defaults")
+        _setup_static_gpio_defaults(gpio, safe_relay_pin)
+        return False
 
     for cfg in configs:
         if cfg.gpio_type == GpioType.OUTPUT:
-            gpio.setup(cfg.gpio_pin, gpio.OUT, initial=gpio.LOW)
+            if cfg.gpio_pin != safe_relay_pin:
+                gpio.setup(cfg.gpio_pin, gpio.OUT, initial=gpio.LOW)
         elif cfg.gpio_type == GpioType.INPUT:
             gpio.setup(cfg.gpio_pin, gpio.IN)
         else:
-            pass # managed by kernel / I2C driver
+            pass  # managed by kernel / I2C driver
 
     logger.info("GPIO runtime configured")
+    return True
 
 def cleanup_gpio(gpio):
     gpio.cleanup()

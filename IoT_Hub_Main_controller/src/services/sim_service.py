@@ -6,14 +6,21 @@ from logging_config import logger
 from database.models.sms_log import SmsLog, SmsStatus
 
 class SIMService:
-    def __init__(self, modem, user_repo, sms_repo, event_emitter, poll_interval=60):
+    def __init__(
+        self,
+        modem,
+        user_repo,
+        sms_repo,
+        event_emitter,
+        system_state,
+        poll_interval=60,
+    ):
         self.modem = modem
         self.user_repo = user_repo
         self.sms_repo = sms_repo
         self.event_emitter = event_emitter
+        self.system_state = system_state
         self.poll_interval = poll_interval
-        self.signal = 0
-        self.sim_status = None
 
         self.logger = logger
 
@@ -32,25 +39,25 @@ class SIMService:
         self.logger.info("SIMService started")
 
     def set_sim_status(self, status:bool):
-        if self.sim_status == status:
+        if self.get_sim_status() == status:
             return
 
-        self.sim_status = status
+        self.system_state.update_sim_status(status)
         self.event_emitter.emit(event_type  = "SIM_STATUS", data = {"sim_status" : status})
     
 
     def get_sim_status(self):
-        return self.sim_status
+        return self.system_state.snapshot()["sim_status"]
 
     def set_signal_strength(self, signal):
-        if self.signal == signal:
+        if self.get_signal_strength() == signal:
             return
-        self.signal = signal
+        self.system_state.update_signal_strength(signal)
         self.event_emitter.emit(event_type  = "SIGNAL_STRENGTH", data = {"signal_strength" : signal})
 
 
     def get_signal_strength(self):
-        return self.signal
+        return self.system_state.snapshot()["signal_strength"]
 
     def _check_connection(self):
         sim_status = self.modem.check_connection()
@@ -67,7 +74,7 @@ class SIMService:
                 self._check_signal()
 
                 # Only process SMS if connected
-                if self.sim_status:
+                if self.get_sim_status():
                     self.sync_incoming_sms()
             except Exception as e:
                 self.logger.exception(f"SIMService loop error: {e}")

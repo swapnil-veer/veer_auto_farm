@@ -7,6 +7,7 @@ class AppConfig:
 
     lcd_enabled: bool = False
     current_monitor_enabled: bool = False
+    configuration_source: str = "defaults"
 
     lcd_i2c_address: int = 0x27
     lcd_refresh_interval_sec: int = 2

@@ -8,17 +8,16 @@ from logging_config import logger
 class SafetyPolicyManager:
     """Keep active safety interlocks in memory; persist lock history best-effort."""
 
-    def __init__(self, safety_lock_repo, event_emitter, config):
+    def __init__(self, safety_lock_repo, event_emitter, config, system_state):
         self.safety_lock_repo = safety_lock_repo
         self.event_emitter = event_emitter
         self.config = config
+        self.system_state = system_state
         self.logger = logger
         self._lock = RLock()
 
-        # Unknown power state blocks execution until the hardware is sampled.
-        self._power_available = None
-        self._dry_run_locked = False
-        self._dry_run_valid_until = None
+        # Retry bookkeeping belongs to policy; active conditions live in
+        # SystemState and are the runtime source of truth.
         self._dry_run_retry_count = 0
         self._dry_run_retry_date = None
         self._dry_run_db_lock_id = None
@@ -36,31 +35,35 @@ class SafetyPolicyManager:
     def handle_dry_run(self):
         now = datetime.utcnow()
         today = now.date()
-        retry_count = (
-            self._dry_run_retry_count + 1
-            if self._dry_run_retry_date == today
-            else 1
-        )
-        retry_at = now + timedelta(hours=self.config.retry_hours)
-
-        if retry_count > self.config.max_retries:
-            end_of_day = now.replace(
-                hour=23, minute=59, second=59, microsecond=0
-            )
-            retry_at = (
-                end_of_day
-                if end_of_day > now
-                else now.replace(
-                    hour=0, minute=0, second=0, microsecond=0
-                ) + timedelta(days=1)
-            )
-
-        # Apply the interlock before attempting any database operation.
         with self._lock:
-            self._dry_run_locked = True
-            self._dry_run_valid_until = retry_at
+            retry_count = (
+                self._dry_run_retry_count + 1
+                if self._dry_run_retry_date == today
+                else 1
+            )
+            retry_at = now + timedelta(hours=self.config.retry_hours)
+
+            if retry_count > self.config.max_retries:
+                end_of_day = now.replace(
+                    hour=23, minute=59, second=59, microsecond=0
+                )
+                retry_at = (
+                    end_of_day
+                    if end_of_day > now
+                    else now.replace(
+                        hour=0, minute=0, second=0, microsecond=0
+                    ) + timedelta(days=1)
+                )
+
             self._dry_run_retry_count = retry_count
             self._dry_run_retry_date = today
+            # Apply the interlock before attempting any database operation.
+            self.system_state.set_safety_condition(
+                SafetyLockType.DRY_RUN.value,
+                True,
+                valid_until=retry_at,
+                reason="Dry run detected",
+            )
 
         self.event_emitter.emit("DRY_RUN_DETECTED")
 
@@ -80,6 +83,7 @@ class SafetyPolicyManager:
 
     def handle_lock_expired(self, lock):
         self._persist(self.safety_lock_repo.release, lock.id)
+        self.system_state.set_safety_condition(lock.lock_type, False)
         self.logger.debug("Safety lock expired: %s", lock.id)
         self.event_emitter.emit(
             "DRY_RUN_RETRY_STARTED",
@@ -87,51 +91,44 @@ class SafetyPolicyManager:
         )
 
     def handle_power_lost(self):
-        with self._lock:
-            changed = self._power_available is not False
-            self._power_available = False
-
-        if changed:
-            self._persist(
-                self.safety_lock_repo.create,
-                lock_type=SafetyLockType.POWER.value,
-                valid_until=None,
-                retry_count=0,
-                reason="Power unavailable",
-            )
+        self._persist(
+            self.safety_lock_repo.create,
+            lock_type=SafetyLockType.POWER.value,
+            valid_until=None,
+            retry_count=0,
+            reason="Power unavailable",
+        )
 
     def handle_power_restored(self):
-        with self._lock:
-            changed = self._power_available is not True
-            self._power_available = True
-
-        if not changed:
-            return
-
         lock = self._persist(self.safety_lock_repo.get_active_lock)
         if lock and lock.lock_type == SafetyLockType.POWER.value:
             self._persist(self.safety_lock_repo.release, lock.id)
 
     def can_execute(self):
         self.expire_due_locks()
-        with self._lock:
-            return self._power_available is True and not self._dry_run_locked
+        state = self.system_state.snapshot()
+        return (
+            state["power_available"] is True
+            and not state["safety_conditions"]
+        )
 
     def expire_due_locks(self):
         now = datetime.utcnow()
         with self._lock:
-            if (
-                self._dry_run_locked
-                and self._dry_run_valid_until is not None
-                and self._dry_run_valid_until <= now
-            ):
-                self._dry_run_locked = False
-                self._dry_run_valid_until = None
-                retry_count = self._dry_run_retry_count
-                lock_id = self._dry_run_db_lock_id
-                self._dry_run_db_lock_id = None
-            else:
+            condition = self.system_state.get_safety_condition(
+                SafetyLockType.DRY_RUN.value
+            )
+            if not condition or not condition["valid_until"]:
                 return
+            if condition["valid_until"] > now:
+                return
+
+            self.system_state.set_safety_condition(
+                SafetyLockType.DRY_RUN.value, False
+            )
+            retry_count = self._dry_run_retry_count
+            lock_id = self._dry_run_db_lock_id
+            self._dry_run_db_lock_id = None
 
         if lock_id is not None:
             self._persist(self.safety_lock_repo.release, lock_id)
@@ -140,10 +137,10 @@ class SafetyPolicyManager:
         )
 
     def is_power_locked(self):
-        with self._lock:
-            return self._power_available is not True
+        return self.system_state.snapshot()["power_available"] is not True
 
     def is_dry_run_locked(self):
         self.expire_due_locks()
-        with self._lock:
-            return self._dry_run_locked
+        return self.system_state.get_safety_condition(
+            SafetyLockType.DRY_RUN.value
+        ) is not None

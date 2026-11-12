@@ -1,6 +1,7 @@
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from statistics import mean
 from logging_config import logger
 
@@ -19,12 +20,14 @@ class CurrentMonitoringService:
         saftey_policy_manager,
         event_emitter,
         config,
+        system_state,
     ):
         self.sensor = sensor
         self.current_repo = current_repo
         self.saftey_policy_manager = saftey_policy_manager
         self.event_emitter = event_emitter
         self.config = config
+        self.system_state = system_state
 
         self._running = False
         self._thread = None
@@ -47,6 +50,7 @@ class CurrentMonitoringService:
 
         self._command_id = command_id
         self._running = True
+        self.system_state.set_current_monitor_status("RUNNING")
 
         self._thread = threading.Thread(
             target=self._run_loop,
@@ -62,6 +66,7 @@ class CurrentMonitoringService:
 
         if self._thread:
             self._thread.join(timeout=2)
+        self.system_state.set_current_monitor_status("IDLE")
 
     # ----------------------------------
     # Sampling
@@ -79,6 +84,11 @@ class CurrentMonitoringService:
 
         avg_current = mean(samples)
         self._recent_readings.append(avg_current)
+        self.system_state.update_current_state(
+            reading_amp=round(avg_current, 2),
+            sampled_at=datetime.utcnow(),
+            status="OK",
+        )
 
         # Reading history is useful for diagnostics, but the safety decision
         # must still be made when the database is unavailable.
@@ -97,11 +107,12 @@ class CurrentMonitoringService:
     def _run_loop(self):
 
         while self._running:
-
-            self._take_snapshot()
-
-            self._check_dry_run()
-
+            try:
+                self._take_snapshot()
+                self._check_dry_run()
+            except Exception:
+                logger.exception("Current monitoring cycle failed")
+                self.system_state.set_current_monitor_status("ERROR")
             time.sleep(self.config.sample_interval_sec)
 
     # ----------------------------------
