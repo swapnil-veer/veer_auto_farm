@@ -12,7 +12,7 @@ from services.pump_context import PumpContextManager
 
 class CommandEngine:
 
-    UPDATE_INTERVAL = 5
+    UPDATE_INTERVAL = 60
 
     def __init__(
         self,
@@ -305,6 +305,31 @@ class CommandEngine:
                     "remaining_min": round(
                         remaining / 60
                     ),
+                    "sender": cmd.sender_phone,
+                },
+            )
+
+        elif result == ExecutionResult.DRY_RUN:
+
+            self.command_repo.update(
+                cmd.id,
+                status=CommandStatus.WAITING_FOR_WATER,
+                runtime_sec=round(runtime, 2),
+            )
+
+            remaining = 0
+
+            if cmd.target_duration_sec:
+                remaining = max(
+                    0,
+                    cmd.target_duration_sec - runtime,
+                )
+
+            self.event_emitter.emit(
+                "DRY_RUN_WAIT_STARTED",
+                {
+                    "command_id": cmd.id,
+                    "remaining_min": round(remaining / 60),
                     "sender": cmd.sender_phone,
                 },
             )
