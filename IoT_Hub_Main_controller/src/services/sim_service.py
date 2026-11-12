@@ -177,10 +177,11 @@ class SIMService:
             **fields
         )
 
-    def mark_failed(self, sms_id):
+    def mark_failed(self, sms_id, error=None):
         fields = {
             "status": SmsStatus.FAILED,
             "processed_at" : datetime.utcnow(),
+            "error_info": error[:500] if error else "SMS processing failed",
         }
         
         return self.sms_repo.update_sms(

@@ -20,6 +20,7 @@ class SafetyPolicyManager:
         self._dry_run_locked = False
         self._dry_run_valid_until = None
         self._dry_run_retry_count = 0
+        self._dry_run_retry_date = None
         self._dry_run_db_lock_id = None
 
         self.logger.info("SafetyPolicyManager initialized")
@@ -34,12 +35,24 @@ class SafetyPolicyManager:
 
     def handle_dry_run(self):
         now = datetime.utcnow()
-        retry_count = self._dry_run_retry_count + 1
+        today = now.date()
+        retry_count = (
+            self._dry_run_retry_count + 1
+            if self._dry_run_retry_date == today
+            else 1
+        )
         retry_at = now + timedelta(hours=self.config.retry_hours)
 
         if retry_count > self.config.max_retries:
-            retry_at = now.replace(
+            end_of_day = now.replace(
                 hour=23, minute=59, second=59, microsecond=0
+            )
+            retry_at = (
+                end_of_day
+                if end_of_day > now
+                else now.replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                ) + timedelta(days=1)
             )
 
         # Apply the interlock before attempting any database operation.
@@ -47,6 +60,7 @@ class SafetyPolicyManager:
             self._dry_run_locked = True
             self._dry_run_valid_until = retry_at
             self._dry_run_retry_count = retry_count
+            self._dry_run_retry_date = today
 
         self.event_emitter.emit("DRY_RUN_DETECTED")
 

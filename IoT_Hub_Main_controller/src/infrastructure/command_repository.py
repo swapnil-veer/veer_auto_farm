@@ -1,15 +1,42 @@
 from app import db
 from database.models.command import Command, CommandStatus, CommandType
+from threading import RLock
 
 class CommandRepository:
+    # This Pi controller has one database process. Serialize admission so a
+    # retried SMS is looked up before another command row can be inserted.
+    _create_lock = RLock()
+
     def __init__(self, app):
         self.app = app
 
     def create(self, **fields) -> Command:
-        with self.app.app_context():
+        sms_id = fields.get("sms_id")
+        with self._create_lock, self.app.app_context():
+            if sms_id is not None:
+                existing = Command.query.filter_by(sms_id=sms_id).first()
+                if existing:
+                    return existing
+
             cmd = Command(**fields)
             db.session.add(cmd)
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+                # A connection can fail after the database committed. Check
+                # whether this SMS already has a command before propagating.
+                if sms_id is not None:
+                    try:
+                        existing = Command.query.filter_by(
+                            sms_id=sms_id
+                        ).first()
+                    except Exception:
+                        existing = None
+                    if existing:
+                        return existing
+                raise
             return cmd
 
     def get(self, cmd_id: int) -> Command | None:

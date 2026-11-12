@@ -153,6 +153,7 @@ class MainController:
         "PUMP_STARTED": self._on_pump_started,
         "PUMP_COMPLETED": self._on_pump_completed,
         "PUMP_ABORTED_POWER_LOSS": self._on_power_loss,
+        "DRY_RUN_WAIT_STARTED": self._on_dry_run_wait,
         "PUMP_ABORTED_MANUAL_STOP": self._on_manual_stop,
         "PUMP_AUTO_STOPPED": self._on_auto_stop,
         "PUMP_CLEARED_ALL": self._on_all_cleared,
@@ -179,6 +180,9 @@ class MainController:
 
     def _on_power_loss(self, sender, data):
         self.notifier.send(sender, "Power lost. Waiting to resume.")
+
+    def _on_dry_run_wait(self, sender, data):
+        self.notifier.send(sender, "Dry run detected. Waiting for water before resuming.")
 
     def _on_manual_stop(self, sender, data):
         self.notifier.send(sender, "Pump stopped manually.")
@@ -242,17 +246,35 @@ class MainController:
                 )
 
             except Exception as e:
-                self.sim_service.mark_failed(sms_id)
-            
-            else:
-                # Mark PROCESSED (MainController handles SMS sending)
-                self.sim_service.mark_processed(sms_id)
+                self.logger.exception(
+                    "SMS %s command processing failed; it was not accepted",
+                    sms_id,
+                )
+                try:
+                    self.sim_service.mark_failed(sms_id, error=str(e))
+                except Exception:
+                    self.logger.exception(
+                        "Could not mark SMS %s as failed", sms_id
+                    )
+                continue
 
-                if reply:
-                    try:
-                        self.sim_service.send_sms(phone=sender, message=reply, rel_sms_id=sms_id)
-                    except Exception as e:
-                        self.logger.exception(e)
-                self.logger.info(f"SMS {sms_id} processed successfully")
+            # Mark processed only after command creation returns successfully.
+            # If this write fails, the next poll retries the same SMS; command
+            # creation is idempotent by sms_id.
+            try:
+                self.sim_service.mark_processed(sms_id)
+            except Exception:
+                self.logger.exception(
+                    "Could not mark SMS %s as processed; it will be retried",
+                    sms_id,
+                )
+                continue
+
+            if reply:
+                try:
+                    self.sim_service.send_sms(phone=sender, message=reply, rel_sms_id=sms_id)
+                except Exception:
+                    self.logger.exception("Could not send reply for SMS %s", sms_id)
+            self.logger.info("SMS %s processed successfully", sms_id)
                 
 
