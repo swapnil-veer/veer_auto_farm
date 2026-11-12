@@ -22,37 +22,45 @@ class CommandRepository:
             Command.query.filter_by(id=cmd_id).update(updates)
             db.session.commit()
 
-    def get_active_command(self):
+    @staticmethod
+    def _exclude_local_terminal(query, exclude_ids):
+        if exclude_ids:
+            query = query.filter(~Command.id.in_(exclude_ids))
+        return query
+
+    def get_active_command(self, exclude_ids=()):
         with self.app.app_context():
-            cmd = Command.query.filter_by(status=CommandStatus.RUNNING).first()
+            query = Command.query.filter_by(status=CommandStatus.RUNNING)
+            cmd = self._exclude_local_terminal(query, exclude_ids).first()
             if cmd:
                 return cmd._to_dict()
 
-    def get_next_queued(self):
+    def get_next_queued(self, exclude_ids=()):
         with self.app.app_context():
-            cmd = (Command.query.filter_by(status=CommandStatus.QUEUED)
+            query = Command.query.filter_by(status=CommandStatus.QUEUED)
+            cmd = (self._exclude_local_terminal(query, exclude_ids)
             .order_by(Command.priority, Command.created_at)
             .first()
             )
             if cmd:
                 return cmd._to_dict()
 
-    def get_waiting_for_power(self):
+    def get_waiting_for_power(self, exclude_ids=()):
         with self.app.app_context():
+            query = Command.query.filter_by(status=CommandStatus.WAITING_FOR_POWER)
             cmd = (
-            Command.query
-            .filter_by(status=CommandStatus.WAITING_FOR_POWER)
+            self._exclude_local_terminal(query, exclude_ids)
             .order_by(Command.priority, Command.created_at)
             .first()
             )
             if cmd:
                 return cmd._to_dict()
             
-    def get_waiting_for_water(self):
+    def get_waiting_for_water(self, exclude_ids=()):
         with self.app.app_context():
+            query = Command.query.filter_by(status=CommandStatus.WAITING_FOR_WATER)
             cmd = (
-            Command.query
-            .filter_by(status=CommandStatus.WAITING_FOR_WATER)
+            self._exclude_local_terminal(query, exclude_ids)
             .order_by(Command.priority, Command.created_at)
             .first()
             )

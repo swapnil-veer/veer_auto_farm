@@ -68,24 +68,27 @@ class CommandScheduler:
 
     def _run_loop(self):
         while self._running:
+            self.engine.retry_pending_updates()
             if not self.saftey_policy_manager.can_execute():
                 self.logger.info("Execution blocked by saftey Lock")
-                time.sleep(self.poll_interval)
+                self._wakeup_event.wait(timeout=self.poll_interval)
+                self._wakeup_event.clear()
                 continue
             try:
+                locally_finished = self.engine.locally_terminal_command_ids()
                 cmd = (
-                self.repo.get_active_command()
+                self.repo.get_active_command(exclude_ids=locally_finished)
                 or
-                self.repo.get_waiting_for_water()
+                self.repo.get_waiting_for_water(exclude_ids=locally_finished)
                 or
-                self.repo.get_waiting_for_power()
+                self.repo.get_waiting_for_power(exclude_ids=locally_finished)
                 or 
-                self.repo.get_next_queued()
+                self.repo.get_next_queued(exclude_ids=locally_finished)
                 )
 
                 if cmd:
-                    self.logger.info(f"Executing command #{cmd["id"]}")
-                    self.engine.execute(cmd["id"])
+                    self.logger.info("Executing command #%s", cmd["id"])
+                    self.engine.execute(cmd["id"], command=cmd)
                     continue # Immediately check for next command
 
                 # ✅ No work → wait for event OR timeout

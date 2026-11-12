@@ -1,6 +1,8 @@
 import time
+from threading import RLock
 from datetime import datetime
 from enum import Enum, auto
+from types import SimpleNamespace
 
 from logging_config import logger
 from database.models.command import (
@@ -13,6 +15,7 @@ from services.pump_context import PumpContextManager
 class CommandEngine:
 
     UPDATE_INTERVAL = 60
+    STATE_UPDATE_INTERVAL = 5
 
     def __init__(
         self,
@@ -31,6 +34,9 @@ class CommandEngine:
         self.event_emitter = event_emitter
         self.manual_stop = False
         self.logger = logger
+        self._persistence_lock = RLock()
+        self._pending_updates = {}
+        self._locally_terminal_commands = set()
 
     # --------------------------------------------------
     # Public API
@@ -62,9 +68,17 @@ class CommandEngine:
     def request_manual_stop(self):
         self.manual_stop = True
 
-    def execute(self, cmd_id: int):
+    def execute(self, cmd_id: int, command=None):
+        if self.is_locally_terminal(cmd_id):
+            return
 
-        cmd = self.command_repo.get(cmd_id)
+        # Reuse the scheduler's command snapshot so a DB outage after
+        # selection does not prevent local execution.
+        cmd = (
+            self._command_view(command)
+            if command is not None
+            else self.command_repo.get(cmd_id)
+        )
         if not cmd:
             return
 
@@ -112,6 +126,73 @@ class CommandEngine:
 
             self.manual_stop = False
 
+    @staticmethod
+    def _command_view(command):
+        if not isinstance(command, dict):
+            return command
+        return SimpleNamespace(
+            id=command["id"],
+            ctype=command["ctype"],
+            runtime_sec=command.get("runtime_sec"),
+            target_duration_sec=command.get("target_duration_sec"),
+            sender_phone=command.get("sender_phone", command.get("sender", "")),
+            user_id=command.get("user_id"),
+        )
+
+    def _persist_update(self, cmd_id, **updates):
+        """Try to persist now; retain the latest state for scheduler retries."""
+        with self._persistence_lock:
+            pending = self._pending_updates.setdefault(cmd_id, {})
+            pending.update(updates)
+            snapshot = pending.copy()
+        try:
+            self.command_repo.update(cmd_id, **snapshot)
+        except Exception:
+            self.logger.exception(
+                "Command %s update failed; will retry", cmd_id
+            )
+            return False
+        with self._persistence_lock:
+            if self._pending_updates.get(cmd_id) == snapshot:
+                self._pending_updates.pop(cmd_id, None)
+            if snapshot.get("status") in (
+                CommandStatus.WAITING_FOR_POWER,
+                CommandStatus.WAITING_FOR_WATER,
+            ):
+                self._locally_terminal_commands.discard(cmd_id)
+        return True
+
+    def retry_pending_updates(self):
+        with self._persistence_lock:
+            pending_snapshot = {
+                cmd_id: updates.copy()
+                for cmd_id, updates in self._pending_updates.items()
+            }
+        for cmd_id, updates in pending_snapshot.items():
+            try:
+                self.command_repo.update(cmd_id, **updates)
+            except Exception:
+                self.logger.exception(
+                    "Retry of command %s update failed", cmd_id
+                )
+                continue
+            with self._persistence_lock:
+                if self._pending_updates.get(cmd_id) == updates:
+                    self._pending_updates.pop(cmd_id, None)
+                if updates.get("status") in (
+                    CommandStatus.WAITING_FOR_POWER,
+                    CommandStatus.WAITING_FOR_WATER,
+                ):
+                    self._locally_terminal_commands.discard(cmd_id)
+
+    def is_locally_terminal(self, cmd_id):
+        with self._persistence_lock:
+            return cmd_id in self._locally_terminal_commands
+
+    def locally_terminal_command_ids(self):
+        with self._persistence_lock:
+            return tuple(self._locally_terminal_commands)
+
     # --------------------------------------------------
     # Runtime Helpers
     # --------------------------------------------------
@@ -134,7 +215,8 @@ class CommandEngine:
         previous_runtime = cmd.runtime_sec or 0
         session_start = time.time()
 
-        last_persist = 0
+        last_persist = time.time()
+        last_state_update = 0
 
         while True:
 
@@ -181,9 +263,13 @@ class CommandEngine:
 
             now = time.time()
 
+            if now - last_state_update >= self.STATE_UPDATE_INTERVAL:
+                self._update_active_command_state(cmd, total_runtime)
+                last_state_update = now
+
             if now - last_persist >= self.UPDATE_INTERVAL:
 
-                self.command_repo.update(
+                self._persist_update(
                     cmd.id,
                     runtime_sec=round(
                         total_runtime,
@@ -192,7 +278,6 @@ class CommandEngine:
                 )
 
                 last_persist = now
-                self._update_active_command_state()     #It updates system state
 
             time.sleep(1)
 
@@ -237,10 +322,12 @@ class CommandEngine:
     ):
 
         now = datetime.utcnow()
+        with self._persistence_lock:
+            self._locally_terminal_commands.add(cmd.id)
 
         if result == ExecutionResult.COMPLETED:
 
-            self.command_repo.update(
+            self._persist_update(
                 cmd.id,
                 status=CommandStatus.COMPLETED,
                 completed_at=now,
@@ -260,7 +347,7 @@ class CommandEngine:
 
         elif result == ExecutionResult.STOP_MANUAL:
 
-            self.command_repo.update(
+            self._persist_update(
                 cmd.id,
                 status=CommandStatus.TERMINATED,
                 runtime_sec=round(runtime, 2),
@@ -283,7 +370,7 @@ class CommandEngine:
 
         elif result == ExecutionResult.POWER_LOSS:
 
-            self.command_repo.update(
+            self._persist_update(
                 cmd.id,
                 status=CommandStatus.WAITING_FOR_POWER,
                 runtime_sec=round(runtime, 2),
@@ -311,7 +398,7 @@ class CommandEngine:
 
         elif result == ExecutionResult.DRY_RUN:
 
-            self.command_repo.update(
+            self._persist_update(
                 cmd.id,
                 status=CommandStatus.WAITING_FOR_WATER,
                 runtime_sec=round(runtime, 2),
@@ -336,7 +423,7 @@ class CommandEngine:
 
         elif result == ExecutionResult.ERROR:
 
-            self.command_repo.update(
+            self._persist_update(
                 cmd.id,
                 status=CommandStatus.ABORTED,
                 completed_at=now,
@@ -354,8 +441,8 @@ class CommandEngine:
                     "sender": cmd.sender_phone,
                 },
             )
-        self._update_active_command_state()     #It updates system state
-        self._update_next_command_state()       #It updates system state
+        self.system_state.clear_current_command()
+        self._update_next_command_state()
 
     # --------------------------------------------------
     # Transition To Running
@@ -363,13 +450,13 @@ class CommandEngine:
 
     def _mark_running(self, cmd):
 
-        self.command_repo.update(
+        self._persist_update(
             cmd.id,
             status=CommandStatus.RUNNING,
             start_time=datetime.utcnow(),
         )
-        self._update_active_command_state()     #It updates system state
-        self._update_next_command_state()       #It updates system state
+        self._update_active_command_state(cmd, cmd.runtime_sec or 0)
+        self._update_next_command_state()
 
         mode = (
             "auto"
@@ -391,22 +478,22 @@ class CommandEngine:
             },
         )
 
-    def _update_active_command_state(self):
-        current_cmd = self.command_repo.get_active_command()
-
-        if not current_cmd:
-            self.system_state.clear_current_command()
-            return
-
+    def _update_active_command_state(self, current_cmd, runtime_sec):
         self.system_state.set_active_command(
-            command_id = current_cmd["id"],
-            command_mode = current_cmd["ctype"],
-            runtime_sec = current_cmd["runtime_sec"],
-            target_duration_sec = current_cmd["target_duration_sec"]
+            command_id=current_cmd.id,
+            command_mode=current_cmd.ctype,
+            runtime_sec=runtime_sec,
+            target_duration_sec=current_cmd.target_duration_sec,
         )
 
     def _update_next_command_state(self):
-        next_cmd = self.command_repo.get_next_queued()
+        try:
+            next_cmd = self.command_repo.get_next_queued(
+                exclude_ids=self.locally_terminal_command_ids()
+            )
+        except Exception:
+            self.logger.exception("Could not refresh next-command display state")
+            return
 
         if not next_cmd:
 

@@ -9,33 +9,39 @@ class PumpService:
         self.pump_id = pump_id
         self.logger = logger
 
-    def start(self, command_id: int) -> int:
+    def start(self, command_id: int) -> int | None:
         if self.gpio.is_on():
             self.logger.warning("Pump already running")
             return self.current_run_id
 
         try:
             self.gpio.on()
-            run_id = self.repo.start_run(pump_id=self.pump_id, command_id=command_id)
-            self.current_run_id = run_id
-            return run_id
         except Exception:
-            self.gpio.off() # safety
             self.current_run_id = None
             raise
 
+        # Pump operation is local; run-history persistence is best effort.
+        try:
+            run_id = self.repo.start_run(pump_id=self.pump_id, command_id=command_id)
+        except Exception:
+            self.logger.exception("Could not persist pump run start")
+            run_id = None
+
+        self.current_run_id = run_id
+        return run_id
+
     def stop(self, run_id: int | None = None):
-        if not self.gpio.is_on():
-            return
-
         rid = run_id or self.current_run_id
-        if not rid:
-            self.logger.warning("No run ID to stop")
-            return
-
-        self.gpio.off()
-        self.repo.stop_run(rid)
+        # Always de-energize hardware before attempting history persistence.
+        if self.gpio.is_on():
+            self.gpio.off()
         self.current_run_id = None
+
+        if rid:
+            try:
+                self.repo.stop_run(rid)
+            except Exception:
+                self.logger.exception("Could not persist pump run stop")
 
     def is_running(self) -> bool:
         return self.gpio.is_on()
