@@ -1,6 +1,8 @@
 import threading
 import time
+from collections import deque
 from statistics import mean
+from logging_config import logger
 
 
 class CurrentMonitoringService:
@@ -27,6 +29,9 @@ class CurrentMonitoringService:
         self._running = False
         self._thread = None
         self._command_id = None
+        self._recent_readings = deque(
+            maxlen=config.dry_run_window_count
+        )
 
     # ----------------------------------
     # Lifecycle
@@ -73,8 +78,14 @@ class CurrentMonitoringService:
             time.sleep(0.2)
 
         avg_current = mean(samples)
+        self._recent_readings.append(avg_current)
 
-        self.current_repo.save(reading_amp=round(avg_current,2,))
+        # Reading history is useful for diagnostics, but the safety decision
+        # must still be made when the database is unavailable.
+        try:
+            self.current_repo.save(reading_amp=round(avg_current, 2))
+        except Exception:
+            logger.exception("Could not persist current reading")
 
 
         return avg_current
@@ -98,20 +109,15 @@ class CurrentMonitoringService:
     # ----------------------------------
 
     def _check_dry_run(self):
-        snapshots = (self.current_repo.get_last_n(self.config.dry_run_window_count))
-
-        if (len(snapshots)< self.DRY_RUN_WINDOWS):
+        if len(self._recent_readings) < self.config.dry_run_window_count:
             return
 
         below_threshold = all(
-            snapshot.reading_amp
-            <= self.config.dry_run_threshold_amp
-            for snapshot in snapshots
+            reading <= self.config.dry_run_threshold_amp
+            for reading in self._recent_readings
         )
 
-        if below_threshold:
-
-            # avg_current = mean([s.reading_amp for s in snapshots])
+        if below_threshold and not self.saftey_policy_manager.is_dry_run_locked():
             self.saftey_policy_manager.handle_dry_run()
 
 

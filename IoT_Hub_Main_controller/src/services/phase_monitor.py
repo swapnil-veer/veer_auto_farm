@@ -106,5 +106,7 @@ class PhaseMonitor:
         "timestamp": datetime.utcnow(),
         }
 
-        if not inital["green"]:
+        if inital["green"]:
+            self.saftey_policy_manager.handle_power_restored()
+        else:
             self.saftey_policy_manager.handle_power_lost()
