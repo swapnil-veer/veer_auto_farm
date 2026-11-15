@@ -1,7 +1,7 @@
 from datetime import datetime
 from types import SimpleNamespace
 
-from database.models.command import CommandStatus, CommandType
+from domain.commands import CommandStatus, CommandType
 from services.command_engine import CommandEngine, ExecutionResult
 
 

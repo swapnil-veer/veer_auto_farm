@@ -2,7 +2,7 @@ import time
 import threading
 
 from settings import get_ip_address, get_cpu_temp
-from database.models.command import CommandType
+from domain.commands import CommandType
 from logging_config import logger
 
 

@@ -2,7 +2,7 @@
 import re
 from logging_config import logger
 from settings import DEFAULT_DURATION
-from database.models.command import CommandType, CommandStatus
+from domain.commands import CommandType
 
 class MainController:
     """

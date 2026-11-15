@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from threading import RLock
 
-from database.models.saftey_lock import SafetyLockType
+from domain.safety import SafetyLockType
 from logging_config import logger
 
 

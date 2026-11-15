@@ -2,12 +2,7 @@ from enum import Enum
 from datetime import datetime
 
 from app import db
-
-
-class SafetyLockType(str, Enum):
-    DRY_RUN = "DRY_RUN"
-    DAILY_LOCK = "DAILY_LOCK"
-    POWER = "POWER"
+from domain.safety import SafetyLockType
 
 
 class SafetyLockStatus(str, Enum):

@@ -5,10 +5,7 @@ from enum import Enum, auto
 from types import SimpleNamespace
 
 from logging_config import logger
-from database.models.command import (
-    CommandStatus,
-    CommandType,
-)
+from domain.commands import CommandStatus, CommandType
 from services.pump_context import PumpContextManager
 
 

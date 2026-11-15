@@ -1,7 +1,8 @@
 from datetime import datetime
 
 from app import db
-from database.models.saftey_lock import SafetyLock, SafetyLockStatus, SafetyLockType
+from database.models.saftey_lock import SafetyLock, SafetyLockStatus
+from domain.safety import SafetyLockType
 
 
 

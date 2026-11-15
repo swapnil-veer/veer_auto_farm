@@ -1,5 +1,6 @@
 from app import db
-from database.models.command import Command, CommandStatus, CommandType
+from database.models.command import Command
+from domain.commands import CommandStatus, CommandType
 from threading import RLock
 
 class CommandRepository:
