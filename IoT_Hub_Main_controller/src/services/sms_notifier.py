@@ -5,4 +5,4 @@ class SMSNotifier(Notifier):
         self.sms_handler = sms_handler
 
     def send(self, recipient: str, message: str, meta: dict | None = None):
-        self.sms_handler.send_sms(recipient, message)
+        return self.sms_handler.send_sms(recipient, message)

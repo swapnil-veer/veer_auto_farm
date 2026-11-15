@@ -1,0 +1,69 @@
+# ESP SIM800L SMS support
+
+This package is an ESP-side starting point for the `sim800l-plugin` branch. It
+does not change the Raspberry Pi path: Pi continues to use Gammu, its current
+SMS service, and database-backed sender authorization.
+
+## Boundaries
+
+- `sim800_at.py` performs the small set of SIM800 operations needed by ESP
+  firmware using an injected MicroPython UART.
+- `contracts.py` defines the normalized incoming SMS and immediate outgoing
+  send-result dictionaries.
+- `phone_allowlist.py` loads a persistent local phone allowlist. It caches the
+  loaded values in RAM, but authorization is backed by the filesystem and
+  fails closed if neither the primary nor backup file is valid.
+- `service.py` provides the same list-of-dictionaries delivery callback and
+  `mark_processed(sms_id)` acknowledgment API as the Pi service.
+- Firmware owns UART pin/baud setup, command parsing, local safety checks, and
+  what an authorized action does.
+
+## Allowlist file
+
+The default path is `/config/authorized_phones.json`:
+
+```json
+{"phones": ["+911234567890"]}
+```
+
+Create the file during device setup, then construct `PhoneAllowlist`. A false
+return from `load()` means the device has no authorized SMS senders. Call
+`replace([...])` only from the setup/configuration flow when changing the
+allowlist; it writes a temporary file and retains a backup for recovery.
+
+## UART use
+
+Create the board-specific UART in firmware and pass it to `SIM800AT`. For
+example, on a MicroPython board the caller supplies a configured
+`machine.UART(...)` instance. The driver does not assume UART number, pins, or
+baud rate because these vary by ESP board and SIM800L carrier.
+
+Call `initialize()` before using the modem. `read_unread_sms()` returns entries
+with `sender`, `text`, and `reference`. The reference is the modem storage
+index; call `delete_sms(reference)` after the application has accepted or
+rejected the message. `send_sms(recipient, text)` returns `{"sent": bool,
+"error": str-or-None}` for the immediate modem result. A successful result
+means the modem accepted the send operation, not that the recipient received
+the message.
+
+Construct `EspSIMService(modem, allowlist)` after modem setup, register the
+same handler used by the application with `set_message_handler(handler)`, and
+call `poll()` from the firmware loop. The callback receives a list of SMS
+dictionaries with the same keys as the Pi repository result: `id`, `sender`,
+`message`, `status`, `user_id`, and `created_at`. On ESP, `id` is the modem
+storage reference and `user_id`/`created_at` are `None`.
+
+The handoff is ordinary in-process Python lists and dictionaries; it does not
+serialize SMS records to JSON. JSON is used only for the separately persisted
+phone allowlist file.
+
+## Current limits
+
+- SMS is read in SIM800 text mode; multipart SMS reassembly is not implemented.
+- Outgoing text is currently restricted to ASCII. Confirm encoding behavior
+  against the deployed SIM800L firmware before supporting other alphabets.
+- The AT implementation needs validation with the specific UART wiring,
+  carrier board, SIM, and network before field use.
+- This package does not parse pump commands or invoke controller/safety logic;
+  those application contracts must be connected by the ESP firmware layer.
+

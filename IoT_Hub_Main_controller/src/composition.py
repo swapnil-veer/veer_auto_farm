@@ -314,10 +314,6 @@ def compose_application(app):
     sim_service.start()
     scheduler.start()
 
-
-    # sms polling thread
-    main_controller.start_sms_polling()
-
     logger.info("Application composition complete.")
 
     return ApplicationContext(

@@ -1,7 +1,5 @@
 #main_controller.py
 import re
-import threading
-import time
 from logging_config import logger
 from settings import DEFAULT_DURATION
 from database.models.command import CommandType, CommandStatus
@@ -16,7 +14,7 @@ class MainController:
     - Handles domain events
     """
 
-    def __init__(self, scheduler, command_engine, power_service, sim_service, notifier, system_state, sms_poll_interval=5):
+    def __init__(self, scheduler, command_engine, power_service, sim_service, notifier, system_state):
         self.scheduler = scheduler
         self.command_engine = command_engine
         self.power_service = power_service
@@ -24,9 +22,7 @@ class MainController:
         self.notifier = notifier
         self.system_state = system_state
         self.logger = logger
-        self._stop_event = threading.Event()
-        self._thread = None
-        self.sms_poll_interval = sms_poll_interval
+        self.sim_service.set_message_handler(self.process_authorized_sms)
 
     # ------------------------------------------------------------------
     # Incoming SMS / API entry point
@@ -202,38 +198,20 @@ class MainController:
         self.notifier.send(sender, msg)
 
     # ------------------------------------------------------------------
-    # SMS polling
+    # Authorized SMS delivery
     # ------------------------------------------------------------------
-    def start_sms_polling(self):
-        """Start background SMS processing"""
-        self._thread = threading.Thread(name="main controller", target=self._process_loop, daemon=True)
-        self._thread.start()
-        self.logger.info("SMS polling started")
-    
-    def stop_sms_polling(self):
-        """Stop background processing"""
-        self._stop_event.set()
-        if self._thread:
-            self._thread.join(timeout=5)
-    
-    def _process_loop(self):
-        """Background loop: Poll → Process → Update"""
-        while not self._stop_event.wait(2):  # Poll every 2s
-            try:
-                self._process_next_sms()
-                time.sleep(self.sms_poll_interval)
-            except Exception as e:
-                self.logger.error(f"SMSService error: {e}")
-    
-    def _process_next_sms(self):
-        """Process AUTHORIZED → PROCESSED (MainController handles SMS)"""
+    def process_authorized_sms(self, authorized_sms):
+        """Process a delivered list of authorized SMS records.
 
-        authorized_sms = self.sim_service.get_authorized_unprocessed()
+        SIMService owns discovery, recovery, and redelivery. Each SMS keeps
+        the same dictionary shape on Pi and ESP; ``id`` is opaque to this
+        controller and is passed back to the service for acknowledgment.
+        """
         for sms_dict in authorized_sms:
-            sender=sms_dict['sender'] 
-            message=sms_dict['message']
-            sms_id=sms_dict['id']
-            user_id = sms_dict['user_id']
+            sender = sms_dict["sender"]
+            message = sms_dict["message"]
+            sms_id = sms_dict["id"]
+            user_id = sms_dict.get("user_id")
             self.logger.info(f"Processing SMS {sms_id}: {message[:50]}...")
 
             try:
@@ -259,8 +237,9 @@ class MainController:
                 continue
 
             # Mark processed only after command creation returns successfully.
-            # If this write fails, the next poll retries the same SMS; command
-            # creation is idempotent by sms_id.
+            # If this write fails, SIMService keeps the SMS in its pending
+            # delivery list and retries it. Command creation is idempotent by
+            # sms_id on the Pi implementation.
             try:
                 self.sim_service.mark_processed(sms_id)
             except Exception:
