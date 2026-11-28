@@ -13,9 +13,9 @@ class CommandScheduler:
     - Falls back to timeout for safety
     """
 
-    def __init__(self, engine, command_repo, saftey_policy_manager, poll_interval=30):
+    def __init__(self, engine, command_store, saftey_policy_manager, poll_interval=30):
         self.engine = engine
-        self.repo = command_repo
+        self.command_store = command_store
         self.saftey_policy_manager = saftey_policy_manager
         self.poll_interval = poll_interval
         self.logger = logger
@@ -77,13 +77,13 @@ class CommandScheduler:
             try:
                 locally_finished = self.engine.locally_terminal_command_ids()
                 cmd = (
-                self.repo.get_active_command(exclude_ids=locally_finished)
+                self.command_store.get_active_command(exclude_ids=locally_finished)
                 or
-                self.repo.get_waiting_for_water(exclude_ids=locally_finished)
+                self.command_store.get_waiting_for_water(exclude_ids=locally_finished)
                 or
-                self.repo.get_waiting_for_power(exclude_ids=locally_finished)
+                self.command_store.get_waiting_for_power(exclude_ids=locally_finished)
                 or 
-                self.repo.get_next_queued(exclude_ids=locally_finished)
+                self.command_store.get_next_queued(exclude_ids=locally_finished)
                 )
 
                 if cmd:

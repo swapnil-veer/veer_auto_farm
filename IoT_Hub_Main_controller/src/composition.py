@@ -111,7 +111,7 @@ def compose_application(app):
     # Repositories (DB)
     # -------------------------
     module_configuration_repo = ModuleConfigurationRepository(app)
-    command_repo = CommandRepository(app)
+    command_store = CommandRepository(app)
     pump_repo = PumpRepository(app)
     sms_repo = SMSRepository(app)
     phase_repo = PhaseRepository(app)
@@ -259,7 +259,7 @@ def compose_application(app):
         # pump_context_manager=pump_context,
         pump_service = pump_service,
         current_monitor=current_monitor,
-        command_repo=command_repo,
+        command_store=command_store,
         saftey_policy_manager = saftey_policy,
         system_state = system_state,
         event_emitter=event_emitter,
@@ -267,7 +267,7 @@ def compose_application(app):
 
     scheduler = CommandScheduler(
         engine=command_engine,
-        command_repo=command_repo,
+        command_store=command_store,
         saftey_policy_manager=saftey_policy,
         poll_interval=60,
     )

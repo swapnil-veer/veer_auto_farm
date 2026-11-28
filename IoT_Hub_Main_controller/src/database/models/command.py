@@ -8,10 +8,15 @@ class Command(db.Model):
     
     id = db.Column(db.Integer, primary_key=True)
     
-    # Enums
-    ctype = db.Column(db.Enum(CommandType), nullable=False)
-    mode = db.Column(db.Enum(CommandMode), nullable=True)
-    status = db.Column(db.Enum(CommandStatus), default=CommandStatus.CREATED, nullable=False)
+    # Text enum labels keep the database representation while domain values
+    # remain plain strings usable by MicroPython.
+    ctype = db.Column(db.Enum(*CommandType.VALUES), nullable=False)
+    mode = db.Column(db.Enum(*CommandMode.VALUES), nullable=True)
+    status = db.Column(
+        db.Enum(*CommandStatus.VALUES),
+        default=CommandStatus.CREATED,
+        nullable=False,
+    )
     
     # Numeric fields
     priority = db.Column(db.Integer, nullable=False)

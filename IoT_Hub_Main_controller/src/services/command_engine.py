@@ -18,14 +18,14 @@ class CommandEngine:
         self,
         pump_service,
         current_monitor,
-        command_repo,
+        command_store,
         saftey_policy_manager,
         system_state,
         event_emitter,
     ):
         self.pump_service = pump_service
         self.current_monitor = current_monitor
-        self.command_repo = command_repo
+        self.command_store = command_store
         self.saftey_policy_manager = saftey_policy_manager
         self.system_state = system_state
         self.event_emitter = event_emitter
@@ -41,13 +41,13 @@ class CommandEngine:
 
     def _create_command(
         self,
-        ctype: CommandType,
+        ctype: str,
         sender: str,
         sms_id: int | None,
         user_id: int | None,
         duration_minutes: int | None = None,
         ):
-        self.command_repo.create(
+        self.command_store.create(
             ctype=ctype,
             sender_phone=sender,
             sms_id=sms_id,
@@ -71,11 +71,10 @@ class CommandEngine:
 
         # Reuse the scheduler's command snapshot so a DB outage after
         # selection does not prevent local execution.
-        cmd = (
-            self._command_view(command)
-            if command is not None
-            else self.command_repo.get(cmd_id)
+        command_record = (
+            command if command is not None else self.command_store.get(cmd_id)
         )
+        cmd = self._command_view(command_record)
         if not cmd:
             return
 
@@ -143,7 +142,7 @@ class CommandEngine:
             pending.update(updates)
             snapshot = pending.copy()
         try:
-            self.command_repo.update(cmd_id, **snapshot)
+            self.command_store.update(cmd_id, **snapshot)
         except Exception:
             self.logger.exception(
                 "Command %s update failed; will retry", cmd_id
@@ -167,7 +166,7 @@ class CommandEngine:
             }
         for cmd_id, updates in pending_snapshot.items():
             try:
-                self.command_repo.update(cmd_id, **updates)
+                self.command_store.update(cmd_id, **updates)
             except Exception:
                 self.logger.exception(
                     "Retry of command %s update failed", cmd_id
@@ -361,7 +360,7 @@ class CommandEngine:
                 {
                     "command_id": cmd.id,
                     "sender": cmd.sender_phone,
-                    "ctype": cmd.ctype.value,
+                    "ctype": cmd.ctype,
                 },
             )
 
@@ -485,7 +484,7 @@ class CommandEngine:
 
     def _update_next_command_state(self):
         try:
-            next_cmd = self.command_repo.get_next_queued(
+            next_cmd = self.command_store.get_next_queued(
                 exclude_ids=self.locally_terminal_command_ids()
             )
         except Exception:

@@ -89,7 +89,7 @@ class SafetyLockRepository:
                 SafetyLock.query
                 .filter(
                     SafetyLock.lock_type
-                    == SafetyLockType.DRY_RUN.value,
+                    == SafetyLockType.DRY_RUN,
                     SafetyLock.created_at >= start_of_day,
                 )
                 .order_by(
@@ -105,7 +105,7 @@ class SafetyLockRepository:
             )
 
             lock = SafetyLock(
-                lock_type=SafetyLockType.DRY_RUN.value,
+                lock_type=SafetyLockType.DRY_RUN,
                 valid_until=valid_until,
                 retry_count=retry_count,
                 reason=reason,

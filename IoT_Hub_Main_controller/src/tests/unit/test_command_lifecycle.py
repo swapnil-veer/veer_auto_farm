@@ -42,7 +42,7 @@ def make_engine(repo):
     return CommandEngine(
         pump_service=None,
         current_monitor=None,
-        command_repo=repo,
+        command_store=repo,
         saftey_policy_manager=None,
         system_state=FakeSystemState(),
         event_emitter=FakeEventEmitter(),

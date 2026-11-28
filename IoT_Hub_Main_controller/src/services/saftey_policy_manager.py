@@ -59,7 +59,7 @@ class SafetyPolicyManager:
             self._dry_run_retry_date = today
             # Apply the interlock before attempting any database operation.
             self.system_state.set_safety_condition(
-                SafetyLockType.DRY_RUN.value,
+                SafetyLockType.DRY_RUN,
                 True,
                 valid_until=retry_at,
                 reason="Dry run detected",
@@ -93,7 +93,7 @@ class SafetyPolicyManager:
     def handle_power_lost(self):
         self._persist(
             self.safety_lock_repo.create,
-            lock_type=SafetyLockType.POWER.value,
+            lock_type=SafetyLockType.POWER,
             valid_until=None,
             retry_count=0,
             reason="Power unavailable",
@@ -101,7 +101,7 @@ class SafetyPolicyManager:
 
     def handle_power_restored(self):
         lock = self._persist(self.safety_lock_repo.get_active_lock)
-        if lock and lock.lock_type == SafetyLockType.POWER.value:
+        if lock and lock.lock_type == SafetyLockType.POWER:
             self._persist(self.safety_lock_repo.release, lock.id)
 
     def can_execute(self):
@@ -116,7 +116,7 @@ class SafetyPolicyManager:
         now = datetime.utcnow()
         with self._lock:
             condition = self.system_state.get_safety_condition(
-                SafetyLockType.DRY_RUN.value
+                SafetyLockType.DRY_RUN
             )
             if not condition or not condition["valid_until"]:
                 return
@@ -124,7 +124,7 @@ class SafetyPolicyManager:
                 return
 
             self.system_state.set_safety_condition(
-                SafetyLockType.DRY_RUN.value, False
+                SafetyLockType.DRY_RUN, False
             )
             retry_count = self._dry_run_retry_count
             lock_id = self._dry_run_db_lock_id
@@ -142,5 +142,5 @@ class SafetyPolicyManager:
     def is_dry_run_locked(self):
         self.expire_due_locks()
         return self.system_state.get_safety_condition(
-            SafetyLockType.DRY_RUN.value
+            SafetyLockType.DRY_RUN
         ) is not None

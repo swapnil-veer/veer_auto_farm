@@ -1,28 +1,48 @@
-"""Command vocabulary shared by application logic and persistence models."""
+"""Command vocabulary shared by application logic and persistence models.
 
-from enum import Enum
+These are string constants rather than Python Enum classes so the same domain
+module can be imported by CPython and MicroPython.
+"""
 
 
-class CommandType(Enum):
+class CommandType:
     MANUAL_ON = "MANUAL_ON"
     AUTO_ON = "AUTO_ON"
     DELETE_ONE = "DELETE_ONE"
     DELETE_ALL = "DELETE_ALL"
 
-
-class CommandMode(Enum):
-    MANUAL = "manual"
-    AUTO = "auto"
+    VALUES = (MANUAL_ON, AUTO_ON, DELETE_ONE, DELETE_ALL)
 
 
-class CommandStatus(Enum):
-    CREATED = "created"
-    QUEUED = "queued"
-    RUNNING = "running"
-    WAITING_FOR_POWER = "waiting_for_power"
-    WAITING_FOR_WATER = "waiting_for_water"
-    COMPLETED = "completed"
-    ABORTED = "aborted"
-    TERMINATED = "terminated"
-    FAILED = "failed"
+class CommandMode:
+    # Match the labels SQLAlchemy previously stored from enum member names.
+    MANUAL = "MANUAL"
+    AUTO = "AUTO"
+
+    VALUES = (MANUAL, AUTO)
+
+
+class CommandStatus:
+    # Keep the existing database labels (enum member names) as plain strings.
+    CREATED = "CREATED"
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    WAITING_FOR_POWER = "WAITING_FOR_POWER"
+    WAITING_FOR_WATER = "WAITING_FOR_WATER"
+    COMPLETED = "COMPLETED"
+    ABORTED = "ABORTED"
+    TERMINATED = "TERMINATED"
+    FAILED = "FAILED"
+
+    VALUES = (
+        CREATED,
+        QUEUED,
+        RUNNING,
+        WAITING_FOR_POWER,
+        WAITING_FOR_WATER,
+        COMPLETED,
+        ABORTED,
+        TERMINATED,
+        FAILED,
+    )
 
