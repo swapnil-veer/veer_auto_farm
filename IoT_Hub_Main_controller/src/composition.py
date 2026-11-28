@@ -12,6 +12,7 @@ from infrastructure.gpio_seed import (
     setup_gpio_safe_defaults,
 )
 from infrastructure.command_repository import CommandRepository
+from infrastructure.local_command_store import LocalCommandStore
 from infrastructure.pump_repository import PumpRepository
 from infrastructure.sms_repository import SMSRepository
 from infrastructure.phase_repository import PhaseRepository
@@ -88,6 +89,21 @@ class ApplicationContext:
 
         self.sms_repo = sms_repo
 
+def _build_command_store(app):
+    """Select command persistence; SQLite remains the default on Raspberry Pi."""
+    backend = os.getenv("COMMAND_STORE_BACKEND", "sqlite").strip().lower()
+    if backend == "sqlite":
+        return CommandRepository(app)
+    if backend == "local":
+        path = os.getenv("LOCAL_COMMAND_STORE_PATH", "commands.json")
+        logger.info("Using file-backed command store at %s", path)
+        return LocalCommandStore(path=path)
+    raise ValueError(
+        "Unsupported COMMAND_STORE_BACKEND {!r}; expected 'sqlite' or 'local'".format(
+            backend
+        )
+    )
+
 def compose_application(app):
     """
     Composition root:
@@ -111,7 +127,7 @@ def compose_application(app):
     # Repositories (DB)
     # -------------------------
     module_configuration_repo = ModuleConfigurationRepository(app)
-    command_store = CommandRepository(app)
+    command_store = _build_command_store(app)
     pump_repo = PumpRepository(app)
     sms_repo = SMSRepository(app)
     phase_repo = PhaseRepository(app)
