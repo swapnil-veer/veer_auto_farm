@@ -39,9 +39,10 @@ example, on a MicroPython board the caller supplies a configured
 baud rate because these vary by ESP board and SIM800L carrier.
 
 Call `initialize()` before using the modem. `read_unread_sms()` returns entries
-with `sender`, `text`, and `reference`. The reference is the modem storage
-index; call `delete_sms(reference)` after the application has accepted or
-rejected the message. `send_sms(recipient, text)` returns `{"sent": bool,
+with `id`, `sender`, `text`, `reference`, and `received_at`. The `id` is the
+application identity used for deduplication; `reference` is the modem storage
+index used by `delete_sms(reference)` after the application accepts or rejects
+the message. `send_sms(recipient, text)` returns `{"sent": bool,
 "error": str-or-None}` for the immediate modem result. A successful result
 means the modem accepted the send operation, not that the recipient received
 the message.
@@ -50,8 +51,9 @@ Construct `EspSIMService(modem, allowlist)` after modem setup, register the
 same handler used by the application with `set_message_handler(handler)`, and
 call `poll()` from the firmware loop. The callback receives a list of SMS
 dictionaries with the same keys as the Pi repository result: `id`, `sender`,
-`message`, `status`, `user_id`, and `created_at`. On ESP, `id` is the modem
-storage reference and `user_id`/`created_at` are `None`.
+`message`, `status`, `user_id`, and `created_at`. On ESP, `id` is a stable
+message identity derived from its modem reference, sender, receive timestamp,
+and text; `user_id` and `created_at` are `None`.
 
 The handoff is ordinary in-process Python lists and dictionaries; it does not
 serialize SMS records to JSON. JSON is used only for the separately persisted

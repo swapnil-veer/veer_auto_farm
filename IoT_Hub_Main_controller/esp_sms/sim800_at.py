@@ -72,7 +72,12 @@ class SIM800AT:
             messages.append(current)
 
         return [
-            incoming_sms(item["sender"], item["text"], item["reference"])
+            incoming_sms(
+                item["sender"],
+                item["text"],
+                item["reference"],
+                item["received_at"],
+            )
             for item in messages
         ]
 
@@ -121,12 +126,34 @@ class SIM800AT:
     def _parse_cmgl_header(self, line):
         # Expected text-mode form:
         # +CMGL: <index>,"REC UNREAD","<sender>",,"<timestamp>"
-        fields = line.split(":", 1)[1].strip().split(",")
+        # A timestamp itself contains a comma, so split only outside quotes.
+        fields = self._split_at_fields(line.split(":", 1)[1].strip())
         if len(fields) < 3:
             raise ValueError("Malformed +CMGL response: {}".format(line))
         reference = int(fields[0].strip())
         sender = fields[2].strip().strip('"')
-        return {"reference": reference, "sender": sender, "text": ""}
+        received_at = fields[4].strip().strip('"') if len(fields) > 4 else None
+        return {
+            "reference": reference,
+            "sender": sender,
+            "received_at": received_at,
+            "text": "",
+        }
+
+    def _split_at_fields(self, value):
+        fields = []
+        field = ""
+        quoted = False
+        for char in value:
+            if char == '"':
+                quoted = not quoted
+            elif char == "," and not quoted:
+                fields.append(field)
+                field = ""
+            else:
+                field += char
+        fields.append(field)
+        return fields
 
     def _command(self, command, timeout_ms=None):
         self._drain_input()

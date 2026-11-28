@@ -12,6 +12,7 @@ class EspSIMService:
         self.authorizer = authorizer
         self._message_handler = None
         self._pending_sms = {}
+        self._pending_references = {}
 
     def set_message_handler(self, handler):
         """Register the application callback used by the Pi SIMService too."""
@@ -20,14 +21,15 @@ class EspSIMService:
     def poll(self):
         """Discover and deliver unread SMS; call regularly from firmware."""
         for message in self.modem.read_unread_sms():
-            sms_id = message["reference"]
+            sms_id = message["id"]
+            reference = message["reference"]
             if sms_id in self._pending_sms:
                 continue
 
             if not self.authorizer.is_authorized(message["sender"]):
                 # Unauthorized messages are terminally rejected and removed
                 # from modem storage so they are not reconsidered every poll.
-                self.modem.delete_sms(sms_id)
+                self.modem.delete_sms(reference)
                 continue
 
             # Match the keys returned by SMSRepository.get_sms_logs on Pi.
@@ -39,6 +41,7 @@ class EspSIMService:
                 "user_id": None,
                 "created_at": None,
             }
+            self._pending_references[sms_id] = reference
 
         self._deliver_pending()
 
@@ -66,8 +69,12 @@ class EspSIMService:
         self._message_handler(self.get_authorized_unprocessed())
 
     def _delete_and_resolve(self, sms_id):
-        deleted = self.modem.delete_sms(sms_id)
+        reference = self._pending_references.get(sms_id)
+        if reference is None:
+            return None
+        deleted = self.modem.delete_sms(reference)
         if not deleted:
             raise OSError("Could not delete processed SMS {}".format(sms_id))
+        self._pending_references.pop(sms_id, None)
         return self._pending_sms.pop(sms_id, None)
 

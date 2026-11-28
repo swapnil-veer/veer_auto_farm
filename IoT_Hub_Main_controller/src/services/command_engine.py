@@ -43,7 +43,7 @@ class CommandEngine:
         self,
         ctype: str,
         sender: str,
-        sms_id: int | None,
+        sms_id: int | str | None,
         user_id: int | None,
         duration_minutes: int | None = None,
         ):
