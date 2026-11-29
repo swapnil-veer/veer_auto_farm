@@ -1,7 +1,7 @@
 # services/command_events.py
 
 import time
-from logging_config import logger
+from services.runtime_support import logger
 
 class CommandEventEmitter:
 
@@ -12,7 +12,7 @@ class CommandEventEmitter:
     def register(self, handler):
         self._handlers.append(handler)
 
-    def emit(self, event_type: str, data: dict | None = None):
+    def emit(self, event_type, data=None):
 
         event = {
         "type": event_type,

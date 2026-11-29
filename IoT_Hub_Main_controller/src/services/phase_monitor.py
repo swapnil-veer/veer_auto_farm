@@ -21,6 +21,7 @@ class PhaseMonitor:
         saftey_policy_manager,
         system_state,
         poll_interval=1,
+        cooperative=None,
     ):
         self.gpio = gpio_reader
         self.repo = repository
@@ -31,7 +32,9 @@ class PhaseMonitor:
 
         self._running = False
         self._thread = None
-        self.cooperative = threading is None
+        self.cooperative = (
+            threading is None if cooperative is None else bool(cooperative)
+        )
         self.get_initial_state()
 
     def start(self):

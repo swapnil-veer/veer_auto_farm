@@ -3,5 +3,5 @@ class Notifier:
     Abstract notification interface.
     """
 
-    def send(self, recipient: str, message: str, meta: dict | None = None):
+    def send(self, recipient, message, meta=None):
         raise NotImplementedError

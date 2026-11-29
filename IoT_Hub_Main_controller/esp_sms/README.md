@@ -15,8 +15,9 @@ SMS service, and database-backed sender authorization.
   fails closed if neither the primary nor backup file is valid.
 - `service.py` provides the same list-of-dictionaries delivery callback and
   `mark_processed(sms_id)` acknowledgment API as the Pi service.
-- Firmware owns UART pin/baud setup, command parsing, local safety checks, and
-  what an authorized action does.
+- Firmware owns UART pin/baud setup and supplies pump/power adapters. Command
+  parsing and safety behavior use the shared controller through
+  `src/esp_composition.py`.
 
 ## Allowlist file
 
@@ -73,6 +74,43 @@ The handoff is ordinary in-process Python lists and dictionaries; it does not
 serialize SMS records to JSON. JSON is used only for the separately persisted
 phone allowlist file.
 
+## Shared controller startup
+
+`src/esp_composition.py` wires the existing command engine, safety policy,
+local command store, and `MainController` to injected ESP hardware and this SIM
+service. Initialize the modem and hardware adapters first, then start and poll
+the returned application from the firmware loop:
+
+```python
+import time
+
+from esp_composition import compose_esp_application
+from esp_sms.phone_allowlist import PhoneAllowlist
+from esp_sms.service import EspSIMService
+
+# `modem` is a configured SIM800AT instance; `allowlist` is a loaded
+# PhoneAllowlist. Board-specific UART and GPIO setup stays in firmware.
+modem.initialize()
+allowlist = PhoneAllowlist()
+sim_service = EspSIMService(modem, allowlist)
+app = compose_esp_application(
+    pump_gpio=pump_gpio,
+    power_gpio=power_gpio,
+    sim_service=sim_service,
+    current_sensor=current_sensor,  # optional; pass None when absent
+)
+app.start()
+
+while True:
+    app.poll()
+    time.sleep_ms(100)
+```
+
+`app.start()` registers the application handler before starting the SIM worker.
+The command scheduler and power monitor use the cooperative poll path; while a
+command runs, the SIM worker continues checking for incoming SMS. The pump relay
+is set off before configuration and queued commands are loaded.
+
 ## Current limits
 
 - SMS is read in SIM800 text mode; multipart SMS reassembly is not implemented.
@@ -80,6 +118,4 @@ phone allowlist file.
   against the deployed SIM800L firmware before supporting other alphabets.
 - The AT implementation needs validation with the specific UART wiring,
   carrier board, SIM, and network before field use.
-- This package does not parse pump commands or invoke controller/safety logic;
-  those application contracts must be connected by the ESP firmware layer.
 
