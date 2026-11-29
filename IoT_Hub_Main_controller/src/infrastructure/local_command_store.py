@@ -11,6 +11,7 @@ import time
 
 from domain.commands import CommandMode, CommandStatus, CommandType
 from services.command_store import CommandStore
+from services.runtime_support import create_lock
 
 
 class LocalCommandStore(CommandStore):
@@ -54,9 +55,14 @@ class LocalCommandStore(CommandStore):
         self._commands = []
         self._next_id = 1
         self._loaded_from_backup = False
+        self._lock = create_lock()
         self._load()
 
     def create(self, **fields):
+        with self._lock:
+            return self._create(**fields)
+
+    def _create(self, **fields):
         sms_id = fields.get("sms_id")
         if sms_id is not None:
             existing = self._find_by_sms_id(sms_id)
@@ -104,10 +110,15 @@ class LocalCommandStore(CommandStore):
         return self._copy_record(record)
 
     def get(self, command_id):
-        record = self._find_by_id(command_id)
-        return self._copy_record(record) if record is not None else None
+        with self._lock:
+            record = self._find_by_id(command_id)
+            return self._copy_record(record) if record is not None else None
 
     def update(self, command_id, **updates):
+        with self._lock:
+            return self._update(command_id, **updates)
+
+    def _update(self, command_id, **updates):
         unknown = [key for key in updates if key not in self._UPDATABLE_FIELDS]
         if unknown:
             raise ValueError("Unsupported command fields: {}".format(unknown))
@@ -138,7 +149,7 @@ class LocalCommandStore(CommandStore):
 
             candidate = self._prune_terminal_history(candidate)
             self._commands = self._write_snapshot(candidate, self._next_id)
-            return self.get(command_id)
+            return self._copy_record(record)
 
         return None
 
@@ -155,19 +166,23 @@ class LocalCommandStore(CommandStore):
         return self._first_by_status(CommandStatus.QUEUED, exclude_ids)
 
     def _first_by_status(self, status, exclude_ids):
-        excluded = set(exclude_ids)
-        matches = [
-            record
-            for record in self._commands
-            if record.get("status") == status and record["id"] not in excluded
-        ]
-        if not matches:
-            return None
+        with self._lock:
+            excluded = set(exclude_ids)
+            matches = [
+                record
+                for record in self._commands
+                if record.get("status") == status and record["id"] not in excluded
+            ]
+            if not matches:
+                return None
 
-        matches.sort(
-            key=lambda record: (record.get("priority", 1), record["_created_order"])
-        )
-        return self._copy_record(matches[0])
+            matches.sort(
+                key=lambda record: (
+                    record.get("priority", 1),
+                    record["_created_order"],
+                )
+            )
+            return self._copy_record(matches[0])
 
     def _find_by_id(self, command_id):
         for record in self._commands:

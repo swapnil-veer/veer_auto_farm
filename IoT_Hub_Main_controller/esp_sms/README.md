@@ -47,11 +47,23 @@ the message. `send_sms(recipient, text)` returns `{"sent": bool,
 means the modem accepted the send operation, not that the recipient received
 the message.
 
-Construct `EspSIMService(modem, allowlist)` after modem setup, register the
-same handler used by the application with `set_message_handler(handler)`, and
-call `poll()` from the firmware loop. The callback receives a list of SMS
-dictionaries with the same keys as the Pi repository result: `id`, `sender`,
-`message`, `status`, `user_id`, and `created_at`. On ESP, `id` is a stable
+Construct `EspSIMService(modem, allowlist)` after modem setup and register the
+same handler used by the application with `set_message_handler(handler)`. To
+continue receiving commands while synchronous pump execution is running, start
+periodic polling after registering the handler:
+
+```python
+sim_service.start_background_polling(interval_sec=60)
+```
+
+The interval defaults to 60 seconds to match the Pi configuration. On firmware
+without `_thread`, a cooperative poll hook must also run during active command
+execution; polling only from an outer loop will pause while the current
+synchronous command runs. MicroPython documents `_thread` as experimental, so
+validate thread support on the exact ESP firmware build before enabling
+background polling. The callback receives a list of SMS dictionaries with the
+same keys as the Pi repository result: `id`, `sender`, `message`, `status`,
+`user_id`, and `created_at`. On ESP, `id` is a stable
 message identity derived from its modem reference, sender, receive timestamp,
 and text; `user_id` and `created_at` are `None`.
 

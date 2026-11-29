@@ -7,6 +7,16 @@ operations required by the SMS plugin; it is not a Gammu replacement.
 
 import time
 
+try:
+    import _thread
+    _allocate_lock = _thread.allocate_lock
+except ImportError:
+    try:
+        import threading
+        _allocate_lock = threading.Lock
+    except ImportError:
+        _allocate_lock = None
+
 from .contracts import incoming_sms, send_result
 
 
@@ -15,6 +25,7 @@ class SIM800AT:
         self.uart = uart
         self.command_timeout_ms = command_timeout_ms
         self.prompt_timeout_ms = prompt_timeout_ms
+        self._command_lock = _allocate_lock() if _allocate_lock else None
 
     def initialize(self):
         """Configure text-mode SMS and verify that the modem responds."""
@@ -91,6 +102,15 @@ class SIM800AT:
 
     def send_sms(self, recipient, text):
         """Attempt one SMS send and return its immediate result."""
+        if self._command_lock:
+            self._command_lock.acquire()
+        try:
+            return self._send_sms_locked(recipient, text)
+        finally:
+            if self._command_lock:
+                self._command_lock.release()
+
+    def _send_sms_locked(self, recipient, text):
         recipient = str(recipient).strip()
         if not recipient or any(char in recipient for char in '\r\n"'):
             return send_result(False, "invalid recipient")
@@ -156,6 +176,15 @@ class SIM800AT:
         return fields
 
     def _command(self, command, timeout_ms=None):
+        if self._command_lock:
+            self._command_lock.acquire()
+        try:
+            return self._command_locked(command, timeout_ms)
+        finally:
+            if self._command_lock:
+                self._command_lock.release()
+
+    def _command_locked(self, command, timeout_ms=None):
         self._drain_input()
         self._write(command + "\r")
         response = self._read_response(
