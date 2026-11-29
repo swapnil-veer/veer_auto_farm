@@ -1,26 +1,35 @@
 #main_controller.py
 import re
-from logging_config import logger
-from settings import DEFAULT_DURATION
 from domain.commands import CommandType
+from services.runtime_support import logger
 
 class MainController:
     """
     Application coordinator:
     - Parses incoming user intents (SMS, HTTP, etc.)
-    - Creates commands in DB
+    - Creates commands through the configured command store
     - Requests execution control via CommandEngine
     - Builds human-readable responses
     - Handles domain events
     """
 
-    def __init__(self, scheduler, command_engine, power_service, sim_service, notifier, system_state):
+    def __init__(
+        self,
+        scheduler,
+        command_engine,
+        power_service,
+        sim_service,
+        notifier,
+        system_state,
+        default_duration=0,
+    ):
         self.scheduler = scheduler
         self.command_engine = command_engine
         self.power_service = power_service
         self.sim_service = sim_service
         self.notifier = notifier
         self.system_state = system_state
+        self.default_duration = default_duration
         self.logger = logger
         self.sim_service.set_message_handler(self.process_authorized_sms)
 
@@ -30,11 +39,11 @@ class MainController:
 
     def handle_incoming_sms(
         self,
-        sender: str,
-        text: str,
-        sms_id: int | None = None,
-        user_id: int | None = None,
-        ) -> str | None:
+        sender,
+        text,
+        sms_id=None,
+        user_id=None,
+        ):
         """
         Parse incoming SMS text and trigger system intent.
         Returns optional reply text.
@@ -80,7 +89,7 @@ class MainController:
 
         # MANUAL ON
         if re.search(r"\b(ON|START)\b", text, re.IGNORECASE):
-            minutes = self._extract_minutes(text) or DEFAULT_DURATION
+            minutes = self._extract_minutes(text) or self.default_duration
             self.command_engine._create_command(
             ctype=CommandType.MANUAL_ON,
             sender=sender,
@@ -97,7 +106,7 @@ class MainController:
     # Status / Messaging
     # ------------------------------------------------------------------
 
-    def _build_status_response(self) -> str:
+    def _build_status_response(self):
         """
         Build SMS-friendly system status text.
         """
@@ -114,7 +123,7 @@ class MainController:
 
         return f"PWR:{power_txt}, SIG:{signal_txt}"
 
-    def _invalid_command_message(self) -> str:
+    def _invalid_command_message(self):
         return (
         "Invalid command.\n"
         "Examples:\n"
@@ -125,7 +134,7 @@ class MainController:
         "- STATUS"
         )
 
-    def _extract_minutes(self, text: str) -> int | None:
+    def _extract_minutes(self, text):
         match = re.search(r"(\d+)", text)
         return int(match.group(1)) if match else None
 
@@ -133,7 +142,7 @@ class MainController:
     # Event handling (from CommandEventEmitter)
     # ------------------------------------------------------------------
 
-    def handle_event(self, event: dict):
+    def handle_event(self, event):
         """
         Receive and react to command lifecycle events.
         """

@@ -9,15 +9,12 @@ BASE_DIR = Path(__file__).resolve().parent
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-DEFAULT_DURATION = 0
-
 # Folder where CSV files will be stored
 CSV_LOG_DIR = BASE_DIR/"data/"
 
 
 class Config:
     # Pump business logic
-    DEFAULT_DURATION_MIN = 30
     MAX_QUEUE_LENGTH = 10
     
     # Features

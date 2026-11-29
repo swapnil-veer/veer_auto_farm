@@ -1,9 +1,4 @@
-"""MicroPython-side SMS service implementing the application handoff API.
-
-The firmware may call ``poll()`` from its main loop or start periodic background
-polling. Authorized messages remain in SIM800 storage until the application
-acknowledges them with ``mark_processed`` or ``mark_failed``.
-"""
+"""MicroPython SIM service with explicit periodic background polling."""
 
 import time
 
@@ -20,30 +15,65 @@ class EspSIMService:
         self._message_handler = None
         self._pending_sms = {}
         self._pending_references = {}
+        self._pending_lock = _thread.allocate_lock() if _thread else None
         self._poll_interval_sec = 60
         self._polling = False
-        self._poll_thread_id = None
-        self._poll_generation = 0
-        self._poll_error = None
-        self._poll_lock = _thread.allocate_lock() if _thread else None
-        self._poll_active = False
+        self._worker_started = False
+        self.last_poll_error = None
 
     def set_message_handler(self, handler):
-        """Register the application callback used by the Pi SIMService too."""
+        """Register the authorized-message callback used by the application."""
         self._message_handler = handler
 
     def poll(self):
-        """Discover and deliver unread SMS; safe against overlapping polls."""
-        if self._poll_lock:
-            self._poll_lock.acquire()
-        try:
-            if self._poll_active:
-                return
-            self._poll_active = True
-        finally:
-            if self._poll_lock:
-                self._poll_lock.release()
+        """Poll once when background polling is not running."""
+        if self._polling:
+            raise RuntimeError("Do not call poll() while background polling runs")
+        self._poll_once()
 
+    def start_background_polling(self, interval_sec=60):
+        """Start one worker that polls while synchronous command execution runs.
+
+        Call after registering the handler. A stopped service instance cannot
+        be restarted; construct a new instance for a new lifecycle.
+        """
+        if _thread is None or not hasattr(_thread, "start_new_thread"):
+            raise RuntimeError("This MicroPython build does not provide _thread")
+        if self._polling:
+            return
+        if self._worker_started:
+            raise RuntimeError("A stopped SIM service cannot be restarted")
+
+        interval_sec = float(interval_sec)
+        if interval_sec <= 0:
+            raise ValueError("SMS polling interval must be greater than zero")
+
+        self._poll_interval_sec = interval_sec
+        self._polling = True
+        self._worker_started = True
+        try:
+            _thread.start_new_thread(self._poll_loop, ())
+        except Exception:
+            self._polling = False
+            self._worker_started = False
+            raise
+
+    def stop_background_polling(self):
+        """Ask the worker to stop after its current poll or sleep completes."""
+        self._polling = False
+
+    def _poll_loop(self):
+        while self._polling:
+            try:
+                self._poll_once()
+            except Exception as exc:
+                # Keep running; unacknowledged SMS remain in modem storage.
+                self.last_poll_error = str(exc)
+            if self._polling:
+                time.sleep(self._poll_interval_sec)
+        self._polling = False
+
+    def _poll_once(self):
         try:
             for message in self.modem.read_unread_sms():
                 sms_id = message["id"]
@@ -52,12 +82,10 @@ class EspSIMService:
                     continue
 
                 if not self.authorizer.is_authorized(message["sender"]):
-                    # Unauthorized messages are terminally rejected and removed
-                    # so they are not reconsidered every poll.
+                    # Remove unauthorized messages so they are not reconsidered.
                     self.modem.delete_sms(reference)
                     continue
 
-                # Match SMSRepository.get_sms_logs keys used by the Pi path.
                 record = {
                     "id": sms_id,
                     "sender": message["sender"],
@@ -69,103 +97,40 @@ class EspSIMService:
                 self._store_pending(sms_id, reference, record)
 
             self._deliver_pending()
-            self._poll_error = None
+            self.last_poll_error = None
         except Exception as exc:
-            self._poll_error = str(exc)
+            self.last_poll_error = str(exc)
             raise
-        finally:
-            if self._poll_lock:
-                self._poll_lock.acquire()
-            self._poll_active = False
-            if self._poll_lock:
-                self._poll_lock.release()
-
-    def start_background_polling(self, interval_sec=60):
-        """Poll periodically on ``_thread`` while command execution is busy.
-
-        Call after registering the message handler. Keep manual ``poll()`` as
-        the fallback for ports built without MicroPython thread support.
-        """
-        if _thread is None or not hasattr(_thread, "start_new_thread"):
-            raise RuntimeError(
-                "MicroPython _thread support is unavailable; background SMS "
-                "polling requires a cooperative poll hook during command execution"
-            )
-        if self._polling:
-            return
-        interval_sec = float(interval_sec)
-        if interval_sec <= 0:
-            raise ValueError("SMS polling interval must be greater than zero")
-
-        self._poll_interval_sec = interval_sec
-        self._poll_generation += 1
-        generation = self._poll_generation
-        self._polling = True
-        try:
-            self._poll_thread_id = _thread.start_new_thread(
-                self._poll_loop, (generation,)
-            )
-        except Exception:
-            self._polling = False
-            raise
-
-    def stop_background_polling(self):
-        """Ask the polling thread to stop after its current operation."""
-        self._polling = False
-        self._poll_generation += 1
-
-    def get_poll_error(self):
-        """Return the most recent background polling error, if any."""
-        return self._poll_error
-
-    def _poll_loop(self, generation):
-        while self._polling and generation == self._poll_generation:
-            try:
-                self.poll()
-            except Exception:
-                # Keep the worker alive; pending SMS remain on the SIM for retry.
-                pass
-            if self._polling:
-                time.sleep(self._poll_interval_sec)
-        if generation == self._poll_generation:
-            self._polling = False
-            self._poll_thread_id = None
 
     def _contains_pending(self, sms_id):
-        if self._poll_lock:
-            self._poll_lock.acquire()
+        self._lock_pending()
         try:
             return sms_id in self._pending_sms
         finally:
-            if self._poll_lock:
-                self._poll_lock.release()
+            self._unlock_pending()
 
     def _store_pending(self, sms_id, reference, record):
-        if self._poll_lock:
-            self._poll_lock.acquire()
+        self._lock_pending()
         try:
             self._pending_sms[sms_id] = record
             self._pending_references[sms_id] = reference
         finally:
-            if self._poll_lock:
-                self._poll_lock.release()
+            self._unlock_pending()
 
     def get_authorized_unprocessed(self):
-        """Return the in-memory authorized list using the shared dict shape."""
-        if self._poll_lock:
-            self._poll_lock.acquire()
+        """Return a snapshot with the same plain-dict shape as the Pi service."""
+        self._lock_pending()
         try:
             return [dict(record) for record in self._pending_sms.values()]
         finally:
-            if self._poll_lock:
-                self._poll_lock.release()
+            self._unlock_pending()
 
     def mark_processed(self, sms_id):
         """Acknowledge success by deleting the SMS from modem storage."""
         return self._delete_and_resolve(sms_id)
 
     def mark_failed(self, sms_id, error=None):
-        """Match Pi's terminal FAILED status by rejecting the modem SMS."""
+        """Match the Pi service's terminal failure acknowledgment."""
         return self._delete_and_resolve(sms_id)
 
     def send_sms(self, phone, message, rel_sms_id=None):
@@ -175,31 +140,33 @@ class EspSIMService:
     def _deliver_pending(self):
         if self._message_handler is None:
             return
-        # A failed callback leaves items pending. Their SIM storage entries
-        # remain available for another delivery attempt on the next poll.
         pending = self.get_authorized_unprocessed()
         if pending:
             self._message_handler(pending)
 
     def _delete_and_resolve(self, sms_id):
-        if self._poll_lock:
-            self._poll_lock.acquire()
+        self._lock_pending()
         try:
             reference = self._pending_references.get(sms_id)
         finally:
-            if self._poll_lock:
-                self._poll_lock.release()
+            self._unlock_pending()
         if reference is None:
             return None
-        deleted = self.modem.delete_sms(reference)
-        if not deleted:
+
+        if not self.modem.delete_sms(reference):
             raise OSError("Could not delete processed SMS {}".format(sms_id))
-        if self._poll_lock:
-            self._poll_lock.acquire()
+
+        self._lock_pending()
         try:
             self._pending_references.pop(sms_id, None)
             return self._pending_sms.pop(sms_id, None)
         finally:
-            if self._poll_lock:
-                self._poll_lock.release()
+            self._unlock_pending()
 
+    def _lock_pending(self):
+        if self._pending_lock:
+            self._pending_lock.acquire()
+
+    def _unlock_pending(self):
+        if self._pending_lock:
+            self._pending_lock.release()

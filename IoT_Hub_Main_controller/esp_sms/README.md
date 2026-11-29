@@ -59,9 +59,11 @@ sim_service.start_background_polling(interval_sec=60)
 The interval defaults to 60 seconds to match the Pi configuration. On firmware
 without `_thread`, a cooperative poll hook must also run during active command
 execution; polling only from an outer loop will pause while the current
-synchronous command runs. MicroPython documents `_thread` as experimental, so
-validate thread support on the exact ESP firmware build before enabling
-background polling. The callback receives a list of SMS dictionaries with the
+synchronous command runs. Use either manual polling or background polling for
+one service instance; create a new instance to restart a stopped worker. The
+most recent background error is available in `last_poll_error`. MicroPython
+documents `_thread` as experimental even though the ESP32 build has been
+confirmed for this project. The callback receives a list of SMS dictionaries with the
 same keys as the Pi repository result: `id`, `sender`, `message`, `status`,
 `user_id`, and `created_at`. On ESP, `id` is a stable
 message identity derived from its modem reference, sender, receive timestamp,
