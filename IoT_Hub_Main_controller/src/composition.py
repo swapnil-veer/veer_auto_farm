@@ -279,6 +279,7 @@ def compose_application(app):
         saftey_policy_manager = saftey_policy,
         system_state = system_state,
         event_emitter=event_emitter,
+        power_monitor=phase_monitor,
     )
 
     scheduler = CommandScheduler(
@@ -286,6 +287,7 @@ def compose_application(app):
         command_store=command_store,
         saftey_policy_manager=saftey_policy,
         poll_interval=60,
+        power_monitor=phase_monitor,
     )
 
     # -------------------------

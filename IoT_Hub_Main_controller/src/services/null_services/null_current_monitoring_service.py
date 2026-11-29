@@ -7,6 +7,9 @@ class NullCurrentMonitoringService:
     def stop(self):
         pass
 
+    def poll(self):
+        pass
+
     def _take_snapshot(self):
         pass
 

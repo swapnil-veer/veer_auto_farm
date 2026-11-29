@@ -1,12 +1,8 @@
 import time
-from threading import RLock
-from datetime import datetime
-from enum import Enum, auto
-from types import SimpleNamespace
 
-from logging_config import logger
 from domain.commands import CommandStatus, CommandType
 from services.pump_context import PumpContextManager
+from services.runtime_support import create_lock, logger, utc_now
 
 
 class CommandEngine:
@@ -22,6 +18,7 @@ class CommandEngine:
         saftey_policy_manager,
         system_state,
         event_emitter,
+        power_monitor=None,
     ):
         self.pump_service = pump_service
         self.current_monitor = current_monitor
@@ -29,9 +26,10 @@ class CommandEngine:
         self.saftey_policy_manager = saftey_policy_manager
         self.system_state = system_state
         self.event_emitter = event_emitter
+        self.power_monitor = power_monitor
         self.manual_stop = False
         self.logger = logger
-        self._persistence_lock = RLock()
+        self._persistence_lock = create_lock()
         self._pending_updates = {}
         self._locally_terminal_commands = set()
 
@@ -43,9 +41,9 @@ class CommandEngine:
         self,
         ctype: str,
         sender: str,
-        sms_id: int | str | None,
-        user_id: int | None,
-        duration_minutes: int | None = None,
+        sms_id=None,
+        user_id=None,
+        duration_minutes=None,
         ):
         self.command_store.create(
             ctype=ctype,
@@ -126,14 +124,7 @@ class CommandEngine:
     def _command_view(command):
         if not isinstance(command, dict):
             return command
-        return SimpleNamespace(
-            id=command["id"],
-            ctype=command["ctype"],
-            runtime_sec=command.get("runtime_sec"),
-            target_duration_sec=command.get("target_duration_sec"),
-            sender_phone=command.get("sender_phone", command.get("sender", "")),
-            user_id=command.get("user_id"),
-        )
+        return CommandView(command)
 
     def _persist_update(self, cmd_id, **updates):
         """Try to persist now; retain the latest state for scheduler retries."""
@@ -215,6 +206,15 @@ class CommandEngine:
         last_state_update = 0
 
         while True:
+            if (
+                self.power_monitor is not None
+                and getattr(self.power_monitor, "cooperative", False)
+            ):
+                self.power_monitor.poll()
+
+            poll_current = getattr(self.current_monitor, "poll", None)
+            if poll_current is not None:
+                poll_current()
 
             total_runtime = self._get_total_runtime(
                 session_start,
@@ -317,7 +317,7 @@ class CommandEngine:
         error=None,
     ):
 
-        now = datetime.utcnow()
+        now = utc_now()
         with self._persistence_lock:
             self._locally_terminal_commands.add(cmd.id)
 
@@ -449,7 +449,7 @@ class CommandEngine:
         self._persist_update(
             cmd.id,
             status=CommandStatus.RUNNING,
-            start_time=datetime.utcnow(),
+            start_time=utc_now(),
         )
         self._update_active_command_state(cmd, cmd.runtime_sec or 0)
         self._update_next_command_state()
@@ -503,17 +503,29 @@ class CommandEngine:
 
 
 
-class ExecutionState(Enum):
-    RUNNING = auto()
-    COMPLETED = auto()
-    STOP_MANUAL = auto()
-    DRY_RUN =  auto()
-    POWER_LOSS = auto()
+class CommandView:
+    """Attribute view over a plain command dictionary."""
+
+    def __init__(self, record):
+        self.id = record["id"]
+        self.ctype = record["ctype"]
+        self.runtime_sec = record.get("runtime_sec")
+        self.target_duration_sec = record.get("target_duration_sec")
+        self.sender_phone = record.get("sender_phone", record.get("sender", ""))
+        self.user_id = record.get("user_id")
 
 
-class ExecutionResult(Enum):
-    COMPLETED = auto()
-    STOP_MANUAL = auto()
-    DRY_RUN = auto()
-    POWER_LOSS = auto()
-    ERROR = auto()
+class ExecutionState:
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    STOP_MANUAL = "STOP_MANUAL"
+    DRY_RUN = "DRY_RUN"
+    POWER_LOSS = "POWER_LOSS"
+
+
+class ExecutionResult:
+    COMPLETED = "COMPLETED"
+    STOP_MANUAL = "STOP_MANUAL"
+    DRY_RUN = "DRY_RUN"
+    POWER_LOSS = "POWER_LOSS"
+    ERROR = "ERROR"

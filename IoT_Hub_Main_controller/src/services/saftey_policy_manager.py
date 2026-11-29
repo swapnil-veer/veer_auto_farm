@@ -1,8 +1,13 @@
-from datetime import datetime, timedelta
-from threading import RLock
-
 from domain.safety import SafetyLockType
-from logging_config import logger
+from services.runtime_support import (
+    after_hours,
+    create_lock,
+    deadline_is_due,
+    end_of_utc_day,
+    logger,
+    today_key,
+    utc_now,
+)
 
 
 class SafetyPolicyManager:
@@ -14,7 +19,7 @@ class SafetyPolicyManager:
         self.config = config
         self.system_state = system_state
         self.logger = logger
-        self._lock = RLock()
+        self._lock = create_lock()
 
         # Retry bookkeeping belongs to policy; active conditions live in
         # SystemState and are the runtime source of truth.
@@ -24,36 +29,30 @@ class SafetyPolicyManager:
 
         self.logger.info("SafetyPolicyManager initialized")
 
-    def _persist(self, operation, *args, **kwargs):
+    def _persist(self, operation_name, *args, **kwargs):
         """Persist safety history without allowing storage failures to alter safety."""
+        if self.safety_lock_repo is None:
+            return None
         try:
+            operation = getattr(self.safety_lock_repo, operation_name)
             return operation(*args, **kwargs)
         except Exception:
             self.logger.exception("Could not persist safety history")
             return None
 
     def handle_dry_run(self):
-        now = datetime.utcnow()
-        today = now.date()
+        now = utc_now()
+        today = today_key(now)
         with self._lock:
             retry_count = (
                 self._dry_run_retry_count + 1
                 if self._dry_run_retry_date == today
                 else 1
             )
-            retry_at = now + timedelta(hours=self.config.retry_hours)
+            retry_at = after_hours(now, self.config.retry_hours)
 
             if retry_count > self.config.max_retries:
-                end_of_day = now.replace(
-                    hour=23, minute=59, second=59, microsecond=0
-                )
-                retry_at = (
-                    end_of_day
-                    if end_of_day > now
-                    else now.replace(
-                        hour=0, minute=0, second=0, microsecond=0
-                    ) + timedelta(days=1)
-                )
+                retry_at = end_of_utc_day(now)
 
             self._dry_run_retry_count = retry_count
             self._dry_run_retry_date = today
@@ -68,21 +67,30 @@ class SafetyPolicyManager:
         self.event_emitter.emit("DRY_RUN_DETECTED")
 
         lock = self._persist(
-            self.safety_lock_repo.create_dry_run_lock,
+            "create_dry_run_lock",
             valid_until=retry_at,
             reason="Dry run detected",
         )
-        if lock:
-            self._dry_run_db_lock_id = lock.get("id")
-        if lock and retry_count > self.config.max_retries:
+        lock_id = self._get_lock_id(lock)
+        if lock_id is not None:
+            self._dry_run_db_lock_id = lock_id
+        if lock_id is not None and retry_count > self.config.max_retries:
             self._persist(
-                self.safety_lock_repo.update,
-                lock_id=lock["id"],
+                "update",
+                lock_id=lock_id,
                 valid_until=retry_at,
             )
 
+    @staticmethod
+    def _get_lock_id(lock):
+        if lock is None:
+            return None
+        if isinstance(lock, dict):
+            return lock.get("id")
+        return getattr(lock, "id", None)
+
     def handle_lock_expired(self, lock):
-        self._persist(self.safety_lock_repo.release, lock.id)
+        self._persist("release", lock.id)
         self.system_state.set_safety_condition(lock.lock_type, False)
         self.logger.debug("Safety lock expired: %s", lock.id)
         self.event_emitter.emit(
@@ -92,7 +100,7 @@ class SafetyPolicyManager:
 
     def handle_power_lost(self):
         self._persist(
-            self.safety_lock_repo.create,
+            "create",
             lock_type=SafetyLockType.POWER,
             valid_until=None,
             retry_count=0,
@@ -100,9 +108,9 @@ class SafetyPolicyManager:
         )
 
     def handle_power_restored(self):
-        lock = self._persist(self.safety_lock_repo.get_active_lock)
+        lock = self._persist("get_active_lock")
         if lock and lock.lock_type == SafetyLockType.POWER:
-            self._persist(self.safety_lock_repo.release, lock.id)
+            self._persist("release", lock.id)
 
     def can_execute(self):
         self.expire_due_locks()
@@ -113,14 +121,13 @@ class SafetyPolicyManager:
         )
 
     def expire_due_locks(self):
-        now = datetime.utcnow()
         with self._lock:
             condition = self.system_state.get_safety_condition(
                 SafetyLockType.DRY_RUN
             )
             if not condition or not condition["valid_until"]:
                 return
-            if condition["valid_until"] > now:
+            if not deadline_is_due(condition["valid_until"]):
                 return
 
             self.system_state.set_safety_condition(
@@ -131,7 +138,7 @@ class SafetyPolicyManager:
             self._dry_run_db_lock_id = None
 
         if lock_id is not None:
-            self._persist(self.safety_lock_repo.release, lock_id)
+            self._persist("release", lock_id)
         self.event_emitter.emit(
             "DRY_RUN_RECOVERED", {"retry_count": retry_count}
         )

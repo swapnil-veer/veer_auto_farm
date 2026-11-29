@@ -1,14 +1,22 @@
-from copy import deepcopy
-from threading import RLock
+from services.runtime_support import create_lock, logger
 
-from logging_config import logger
+
+def _copy_value(value):
+    """Copy nested containers without requiring the optional ``copy`` module."""
+    if isinstance(value, dict):
+        return {key: _copy_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_copy_value(item) for item in value)
+    return value
 
 
 class SystemState:
     """Thread-safe in-memory state shared by operations and presentation."""
 
     def __init__(self):
-        self._lock = RLock()
+        self._lock = create_lock()
         self._state = {
             # Hardware observations
             "phase_state": {
@@ -44,7 +52,7 @@ class SystemState:
 
     def snapshot(self):
         with self._lock:
-            snapshot = deepcopy(self._state)
+            snapshot = _copy_value(self._state)
             snapshot["safety_lock"] = next(
                 iter(snapshot["safety_conditions"]), None
             )
@@ -101,7 +109,7 @@ class SystemState:
     def get_safety_condition(self, condition):
         with self._lock:
             details = self._state["safety_conditions"].get(condition)
-            return deepcopy(details) if details is not None else None
+            return _copy_value(details) if details is not None else None
 
     def update_sim_status(self, status):
         with self._lock:

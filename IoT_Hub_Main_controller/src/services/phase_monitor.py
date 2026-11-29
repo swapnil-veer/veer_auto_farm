@@ -1,10 +1,18 @@
-# services/phase_monitor.py
 import time
-import threading
-from datetime import datetime
-from logging_config import logger
+
+try:
+    import threading
+    if not hasattr(threading, "Thread"):
+        threading = None
+except ImportError:
+    threading = None
+
+from services.runtime_support import logger, utc_now
+
 
 class PhaseMonitor:
+    """Read live power state with a shared poll path on Pi and ESP."""
+
     def __init__(
         self,
         gpio_reader,
@@ -20,28 +28,38 @@ class PhaseMonitor:
         self.system_state = system_state
         self.event_emitter = event_emitter
         self.poll_interval = poll_interval
-        self.logger = logger
 
         self._running = False
         self._thread = None
+        self.cooperative = threading is None
         self.get_initial_state()
-
-    # ---------- Public API (for MainController / PowerStatusService) ----------
 
     def start(self):
         if self._running:
             return
-
         self._running = True
-        self._thread = threading.Thread(name="Phase Monitor",target=self._loop, daemon=True )
+
+        if self.cooperative:
+            return
+
+        self._thread = threading.Thread(
+            name="Phase Monitor",
+            target=self._loop,
+            daemon=True,
+        )
         self._thread.start()
+        logger.info("PhaseMonitor started")
 
-        self.logger.info("PhaseMonitor started")
+    def stop(self):
+        self._running = False
+        if self._thread:
+            self._thread.join(timeout=2)
+            self._thread = None
 
-    def is_power_available(self) -> bool:
+    def is_power_available(self):
         return self.system_state.snapshot()["power_available"] is True
 
-    def get_status(self) -> str:
+    def get_status(self):
         phase = self.system_state.snapshot()["phase_state"]
         if phase["green"]:
             return "power_ok"
@@ -49,61 +67,63 @@ class PhaseMonitor:
             return "power_wait"
         return "power_fault"
 
-    def get_current_state(self) -> dict:
+    def get_current_state(self):
         return self.system_state.snapshot()["phase_state"]
 
-    # ---------- Internal loop ----------
+    def poll(self):
+        """Read and apply one hardware sample; suitable for a firmware loop."""
+        try:
+            self._handle_sample(self.gpio.read())
+        except Exception:
+            logger.exception("PhaseMonitor error")
+            previous = self.system_state.snapshot()["phase_state"]
+            now = utc_now()
+            self.system_state.update_phase_state(False, False, False, now)
+            if previous["green"] is True:
+                self.saftey_policy_manager.handle_power_lost()
+                self.event_emitter.emit("POWER_LOST")
 
     def _loop(self):
-        while True:
-            try:
-                raw = self.gpio.read()
-                self._handle_sample(raw)
-            except Exception as e:
-                self.logger.exception(f"PhaseMonitor error: {e}")
-                time.sleep(self.poll_interval)
+        while self._running:
+            self.poll()
+            time.sleep(self.poll_interval)
 
-    def _handle_sample(self, raw: dict):
+    def _handle_sample(self, raw):
         green, yellow, red = raw["green"], raw["yellow"], raw["red"]
-
         previous = self.system_state.snapshot()["phase_state"]
         changed = (
             green != previous["green"]
             or yellow != previous["yellow"]
             or red != previous["red"]
         )
-
         if not changed:
             return
 
-        now = datetime.utcnow()
+        now = utc_now()
         self.system_state.update_phase_state(green, yellow, red, now)
-
         if green:
             self.saftey_policy_manager.handle_power_restored()
-            self.event_emitter.emit(event_type  = "POWER_RESTORED")
+            self.event_emitter.emit("POWER_RESTORED")
         else:
             self.saftey_policy_manager.handle_power_lost()
-            self.event_emitter.emit(event_type = "POWER_LOST")
+            self.event_emitter.emit("POWER_LOST")
 
-        
-        self.logger.info(
-            f"Phase change | G={green} Y={yellow} R={red}"
-            )
-
-        # Persist (side effect)
-        self.repo.save(green, yellow, red, now)
+        logger.info("Phase change | G=%s Y=%s R=%s", green, yellow, red)
+        if self.repo is not None:
+            try:
+                self.repo.save(green, yellow, red, now)
+            except Exception:
+                logger.exception("Could not persist phase reading")
 
     def get_initial_state(self):
-        inital = self.gpio.read()
+        initial = self.gpio.read()
         self.system_state.update_phase_state(
-            inital["green"],
-            inital["yellow"],
-            inital["red"],
-            datetime.utcnow(),
+            initial["green"],
+            initial["yellow"],
+            initial["red"],
+            utc_now(),
         )
-
-        if inital["green"]:
+        if initial["green"]:
             self.saftey_policy_manager.handle_power_restored()
         else:
             self.saftey_policy_manager.handle_power_lost()

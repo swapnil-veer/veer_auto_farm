@@ -1,12 +1,9 @@
 import json
 import math
 import os
-import tempfile
-from dataclasses import fields
-from pathlib import Path
 
 from config.app_config import AppConfig, config
-from logging_config import logger
+from services.runtime_support import logger
 
 
 CACHE_SCHEMA_VERSION = 1
@@ -146,53 +143,102 @@ def _database_config(module_configuration_service):
 
 def _cache_path(cache_path=None):
     if cache_path is not None:
-        return Path(cache_path)
-    configured_path = os.getenv(CONFIG_CACHE_ENV)
+        return str(cache_path)
+    getenv = getattr(os, "getenv", None)
+    configured_path = getenv(CONFIG_CACHE_ENV) if getenv else None
     if configured_path:
-        return Path(configured_path).expanduser()
-    return Path(__file__).resolve().parents[1] / "data" / "last_known_good_config.json"
+        if configured_path.startswith("~/") or configured_path.startswith("~\\"):
+            home = (getenv("HOME") or getenv("USERPROFILE")) if getenv else None
+            if home:
+                return home.rstrip("/\\") + "/" + configured_path[2:]
+        return configured_path
+
+    source_file = globals().get("__file__", "config/config_loader.py")
+    source_dir = source_file.replace("\\", "/").rsplit("/", 1)[0]
+    source_root = source_dir.rsplit("/", 1)[0]
+    if source_root:
+        return source_root.rstrip("/") + "/data/last_known_good_config.json"
+    return "data/last_known_good_config.json"
 
 
 def _config_values(candidate):
     return {
-        field.name: getattr(candidate, field.name)
-        for field in fields(AppConfig)
-        if field.name != "configuration_source"
+        name: getattr(candidate, name)
+        for name in AppConfig.CACHE_FIELDS
     }
 
 
 def _write_cache(candidate, path):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _make_parent_directories(path)
     document = {
         "schema_version": CACHE_SCHEMA_VERSION,
         "configuration": _config_values(candidate),
     }
-    temp_path = None
+    temp_path = path + ".tmp"
+    backup_path = path + ".bak"
+    moved_primary = False
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f"{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as cache_file:
-            temp_path = Path(cache_file.name)
-            json.dump(document, cache_file, indent=2, sort_keys=True)
+        with open(temp_path, "w") as cache_file:
+            json.dump(document, cache_file)
             cache_file.flush()
-            os.fsync(cache_file.fileno())
-        os.replace(temp_path, path)
+        if _path_exists(path):
+            _remove_if_present(backup_path)
+            os.rename(path, backup_path)
+            moved_primary = True
+        os.rename(temp_path, path)
     except Exception:
-        if temp_path is not None:
+        _remove_if_present(temp_path)
+        if moved_primary and not _path_exists(path):
             try:
-                temp_path.unlink(missing_ok=True)
+                os.rename(backup_path, path)
             except OSError:
-                logger.exception("Could not remove temporary config cache")
+                logger.exception("Could not restore previous config cache")
         raise
 
 
-def _read_cache(path):
-    with path.open("r", encoding="utf-8") as cache_file:
+def _parent_path(path):
+    normalized = path.replace("\\", "/")
+    if "/" not in normalized:
+        return ""
+    return normalized.rsplit("/", 1)[0]
+
+
+def _make_parent_directories(path):
+    parent = _parent_path(path)
+    if not parent:
+        return
+
+    current = ""
+    for component in parent.split("/"):
+        if not component:
+            current = "/" if not current else current
+            continue
+        current = component if not current else current.rstrip("/") + "/" + component
+        if not _path_exists(current):
+            try:
+                os.mkdir(current)
+            except OSError:
+                if not _path_exists(current):
+                    raise
+
+
+def _path_exists(path):
+    try:
+        os.stat(path)
+        return True
+    except OSError:
+        return False
+
+
+def _remove_if_present(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _read_cache_file(path):
+    with open(path, "r") as cache_file:
         document = json.load(cache_file)
     if document.get("schema_version") != CACHE_SCHEMA_VERSION:
         raise ValueError("Unsupported configuration cache schema version")
@@ -201,9 +247,7 @@ def _read_cache(path):
         raise ValueError("Configuration cache has no configuration object")
 
     expected = {
-        field.name
-        for field in fields(AppConfig)
-        if field.name != "configuration_source"
+        name for name in AppConfig.CACHE_FIELDS
     }
     if set(values) != expected:
         raise ValueError("Configuration cache fields do not match AppConfig")
@@ -213,11 +257,22 @@ def _read_cache(path):
     return candidate
 
 
-def load_config(module_configuration_service, cache_path=None):
+def _read_cache(path):
+    for candidate_path in (path, path + ".bak"):
+        try:
+            return _read_cache_file(candidate_path)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    raise ValueError("Last-known-good configuration and backup are unreadable")
+
+
+def load_config(module_configuration_service=None, cache_path=None):
     """Select validated DB, cached, or built-in configuration in that order."""
     path = _cache_path(cache_path)
 
     try:
+        if module_configuration_service is None:
+            raise ValueError("No database configuration provider was supplied")
         loaded = _database_config(module_configuration_service)
     except Exception:
         logger.exception("Database configuration unavailable or invalid")
@@ -232,7 +287,7 @@ def load_config(module_configuration_service, cache_path=None):
             except Exception as exc:
                 raise ConfigurationUnavailableError(
                     "Database, cached, and built-in configurations are invalid"
-                ) from exc
+                )
     else:
         try:
             _write_cache(loaded, path)
