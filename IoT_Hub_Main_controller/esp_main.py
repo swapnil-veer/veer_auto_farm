@@ -1,9 +1,9 @@
 """MicroPython firmware entry point for the ESP controller.
 
-Copy this file, ``esp_sms/``, and ``src/`` to the device filesystem. The
-``esp_firmware_main.py`` wrapper can be uploaded as ``/main.py`` to auto-start
-the default reference board profile. Other boards can call ``run_forever``
-with their own pin map from a different firmware entry point.
+Upload this file as ``/main.py`` to auto-start the default reference board
+profile. Copy ``esp_sms/`` and the required shared runtime files under ``/src/``
+as listed in ``esp_sms/README.md``. Other boards can call ``run_forever`` with
+their own pin map from a custom entry point.
 """
 
 import sys
@@ -182,4 +182,8 @@ def run_forever(board=None, runtime=None, machine_module=None, src_path="/src"):
         pass
     finally:
         app.stop()
+
+
+if __name__ == "__main__":
+    run_forever()
 

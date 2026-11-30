@@ -79,9 +79,9 @@ and verify the purchased carrier board matches this reference before wiring.
 The official board guides document the [Raspberry Pi 40-pin header](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html)
 and [ESP32-DevKitC V4 layout](https://docs.espressif.com/projects/esp-idf/en/v5.1.2/esp32/hw-reference/esp32/get-started-devkitc.html).
 
-To auto-start this profile, upload `esp_firmware_main.py` to the device as
-`/main.py`, along with `esp_main.py`, the complete `esp_sms/` package, and the
-shared runtime files under `/src/`.
+To auto-start this profile, upload `esp_main.py` to the device as `/main.py`,
+along with the complete `esp_sms/` package and the shared runtime files under
+`/src/`.
 
 ## Reserved Pi pins
 

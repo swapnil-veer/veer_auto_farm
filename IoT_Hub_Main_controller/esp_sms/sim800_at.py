@@ -17,7 +17,25 @@ except ImportError:
     except ImportError:
         _allocate_lock = None
 
-from .contracts import incoming_sms, send_result
+
+
+def incoming_sms(sender, text, reference, received_at=None):
+    """Build the normalized incoming SMS dictionary used by the plugin."""
+    sms_id = "sim800:{}:{}:{}:{}".format(
+        reference, received_at or "", sender, text
+    )
+    return {
+        "id": sms_id,
+        "sender": sender,
+        "text": text,
+        "reference": reference,
+        "received_at": received_at,
+    }
+
+
+def send_result(sent, error=None):
+    """Build the immediate result dictionary for an SMS send attempt."""
+    return {"sent": bool(sent), "error": error}
 
 
 class SIM800AT:

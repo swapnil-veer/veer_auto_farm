@@ -42,7 +42,7 @@ from services.pump_service import PumpService
 from services.pump_context import PumpContextManager
 from services.phase_monitor import PhaseMonitor
 from services.sim_service import SIMService
-from services.sms_notifier import SMSNotifier
+from services.notifier import SMSNotifier
 from services.command_engine import CommandEngine
 from services.command_scheduler import CommandScheduler
 from services.command_events import CommandEventEmitter

@@ -7,9 +7,8 @@ SMS service, and database-backed sender authorization.
 ## Boundaries
 
 - `sim800_at.py` performs the small set of SIM800 operations needed by ESP
-  firmware using an injected MicroPython UART.
-- `contracts.py` defines the normalized incoming SMS and immediate outgoing
-  send-result dictionaries.
+  firmware using an injected MicroPython UART and builds the normalized SMS
+  dictionaries used by the plugin.
 - `phone_allowlist.py` loads a persistent local phone allowlist. It caches the
   loaded values in RAM, but authorization is backed by the filesystem and
   fails closed if neither the primary nor backup file is valid.
@@ -112,11 +111,10 @@ command runs, the SIM worker continues checking for incoming SMS. The pump relay
 is set off before configuration and queued commands are loaded.
 
 For firmware startup, `esp_main.py` provides `_PumpGPIO` and `_PowerGPIO`
-adapters plus `build_application()` and `run_forever()`. Copy `esp_main.py`,
-`esp_sms/`, and the files in the deployment list below to the device filesystem.
-Upload `esp_firmware_main.py` as `/main.py` to auto-start the application at
-boot. Its default pin map targets an ESP32-DevKitC V4 populated with an
-ESP32-WROOM-32:
+adapters plus `build_application()` and `run_forever()`. Upload `esp_main.py` as
+`/main.py`, plus `esp_sms/` and the files in the deployment list below. The
+`__main__` guard starts the application at boot. Its default pin map targets an
+ESP32-DevKitC V4 populated with an ESP32-WROOM-32:
 
 | Signal | GPIO |
 | --- | ---: |
@@ -132,13 +130,8 @@ GPIO34–36 are input-only, which suits phase inputs. The UART wiring crosses
 TX-to-RX and RX-to-TX between ESP32 and modem. Confirm carrier-board labels and
 the actual interface circuit before field wiring.
 
-An alternate pin map can still be passed to `run_forever()`:
-
-```python
-import esp_main
-
-esp_main.run_forever()  # Uses esp_main.DEFAULT_BOARD
-```
+For a different pin map, edit `DEFAULT_BOARD` in `/main.py` or use a custom
+entry point that imports `esp_main` and calls `run_forever(board=...)`.
 
 `runtime` can override the allowlist, command store, and configuration paths.
 The relay is configured to its off level as soon as its adapter is created.
@@ -153,10 +146,8 @@ Preserve these directories and copy only these shared runtime files under
 composition:
 
 ```text
-/main.py                              (copy esp_firmware_main.py)
-/esp_main.py
+/main.py                              (copy esp_main.py)
 /esp_sms/__init__.py
-/esp_sms/contracts.py
 /esp_sms/phone_allowlist.py
 /esp_sms/service.py
 /esp_sms/sim800_at.py
@@ -181,7 +172,6 @@ composition:
 /src/services/pump_service.py
 /src/services/runtime_support.py
 /src/services/saftey_policy_manager.py
-/src/services/sms_notifier.py
 /src/services/system_state.py
 /src/services/null_services/__init__.py
 /src/services/null_services/null_current_monitoring_service.py

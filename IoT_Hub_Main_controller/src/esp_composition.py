@@ -13,7 +13,7 @@ from services.null_services.null_current_monitoring_service import (
 from services.phase_monitor import PhaseMonitor
 from services.pump_service import PumpService
 from services.saftey_policy_manager import SafetyPolicyManager
-from services.sms_notifier import SMSNotifier
+from services.notifier import SMSNotifier
 from services.system_state import SystemState
 
 
