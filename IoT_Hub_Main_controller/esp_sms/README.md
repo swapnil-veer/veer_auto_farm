@@ -111,6 +111,82 @@ The command scheduler and power monitor use the cooperative poll path; while a
 command runs, the SIM worker continues checking for incoming SMS. The pump relay
 is set off before configuration and queued commands are loaded.
 
+For firmware startup, `esp_main.py` provides `_PumpGPIO` and `_PowerGPIO`
+adapters plus `build_application()` and `run_forever()`. Copy `esp_main.py`,
+`esp_sms/`, and the files in the deployment list below to the device filesystem.
+Upload `esp_firmware_main.py` as `/main.py` to auto-start the application at
+boot. Its default pin map targets an ESP32-DevKitC V4 populated with an
+ESP32-WROOM-32:
+
+| Signal | GPIO |
+| --- | ---: |
+| Pump relay control | 26 |
+| Green / yellow / red phase inputs | 34 / 35 / 36 |
+| SIM800L UART2 TX / RX | 17 / 16 |
+
+The default polarity is active-low for the relay and active-high for phase
+inputs. Change the board map only when the chosen interface hardware requires
+different levels or pins. Phase-sense circuitry must provide isolated, 3.3 V
+logic-level outputs to the ESP32; do not connect mains signals to GPIO pins.
+GPIO34–36 are input-only, which suits phase inputs. The UART wiring crosses
+TX-to-RX and RX-to-TX between ESP32 and modem. Confirm carrier-board labels and
+the actual interface circuit before field wiring.
+
+An alternate pin map can still be passed to `run_forever()`:
+
+```python
+import esp_main
+
+esp_main.run_forever()  # Uses esp_main.DEFAULT_BOARD
+```
+
+`runtime` can override the allowlist, command store, and configuration paths.
+The relay is configured to its off level as soon as its adapter is created.
+Startup rejects missing or duplicate GPIO assignments and invalid
+UART/polarity settings; it cannot identify a different carrier board or verify
+the external electrical interface.
+
+### ESP filesystem files
+
+Preserve these directories and copy only these shared runtime files under
+`/src/`; Pi web, database, migration, and Gammu modules are not part of this
+composition:
+
+```text
+/main.py                              (copy esp_firmware_main.py)
+/esp_main.py
+/esp_sms/__init__.py
+/esp_sms/contracts.py
+/esp_sms/phone_allowlist.py
+/esp_sms/service.py
+/esp_sms/sim800_at.py
+/src/main_controller.py
+/src/config/__init__.py
+/src/config/app_config.py
+/src/config/config_loader.py
+/src/domain/__init__.py
+/src/domain/commands.py
+/src/domain/safety.py
+/src/infrastructure/__init__.py
+/src/infrastructure/local_command_store.py
+/src/services/__init__.py
+/src/services/command_engine.py
+/src/services/command_events.py
+/src/services/command_scheduler.py
+/src/services/command_store.py
+/src/services/current_monitoring_service.py
+/src/services/notifier.py
+/src/services/phase_monitor.py
+/src/services/pump_context.py
+/src/services/pump_service.py
+/src/services/runtime_support.py
+/src/services/saftey_policy_manager.py
+/src/services/sms_notifier.py
+/src/services/system_state.py
+/src/services/null_services/__init__.py
+/src/services/null_services/null_current_monitoring_service.py
+```
+
 ## Current limits
 
 - SMS is read in SIM800 text mode; multipart SMS reassembly is not implemented.
